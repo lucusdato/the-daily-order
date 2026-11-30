@@ -159,6 +159,18 @@
    "war": "Six-Day War",
    "year": "1967",
    "place": "Sinai and Egypt"
+  },
+  {
+   "day": 27,
+   "war": "Imjin War",
+   "year": "1597",
+   "place": "Southwest coast of Korea"
+  },
+  {
+   "day": 28,
+   "war": "American Civil War",
+   "year": "1863",
+   "place": "Virginia, United States"
   }
  ]
 }

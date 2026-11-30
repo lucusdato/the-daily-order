@@ -436,8 +436,37 @@ const CARDS = [
    fact:'All 30 of them were lost on the first morning.'},
   {id:'radar1967', set:'focus', name:'Egyptian radar', era:'Six-Day War, 1967', t:'bunker', side:'t', st:[1,1,3,5],
    good:'Seeing high jets from far away', beat:'Jets flying very low, from the sea',
-   fact:'It watched mainly east, toward Israel. Jets coming in very low from the sea stayed under it.'}
-];const CARD_SETS = {cowpens:['Cowpens, 1781',1], sedan:['Sedan, 1940',14], nile:['The Nile, 1798',17], waterloo:['Waterloo, 1815',28], hastings:['Hastings, 1066',4], britain:['Battle of Britain, 1940',8], gaugamela:['Gaugamela, 331 BC',9], marathon:['Marathon, 490 BC',13], bighorn:['Little Bighorn, 1876',29], alamein:['El Alamein, 1942',23], salamis:['Salamis, 480 BC',2], alesia:['Alesia, 52 BC',24], kursk:['Kursk, 1943',19], yorktown:['Yorktown, 1781',27], rorke:['Rorke\'s Drift, 1879',10], vicksburg:['Vicksburg, 1863',12], teutoburg:['Teutoburg Forest, AD 9',18], isandlwana:['Isandlwana, 1879',21], blenheim:['Blenheim, 1704',20], bannockburn:['Bannockburn, 1314',15], tannenberg:['Tannenberg, 1914',3], dienbienphu:['Dien Bien Phu, 1954',5], leuthen:['Leuthen, 1757',6], ainjalut:['Ain Jalut, 1260',7], sekigahara:['Sekigahara, 1600',11], focus:['Operation Focus, 1967',16]};
+   fact:'It watched mainly east, toward Israel. Jets coming in very low from the sea stayed under it.'},
+  // Myeongnyang, 1597
+  {id:'panokseon1597', set:'myeongnyang', name:'Panokseon warship', era:'Imjin War, 1597', t:'ship', side:'g', st:[2,4,5,4],
+   good:'Cannon fire from a high, sturdy deck', beat:'Being surrounded and boarded in open water',
+   fact:'Yi had 13 of them at Myeongnyang. None was lost.'},
+  {id:'refugee1597', set:'myeongnyang', name:'Refugee boats', era:'Imjin War, 1597', t:'gal', side:'g', st:[2,1,1,1],
+   good:'Making a small fleet look big from far off', beat:'Anything that comes close',
+   fact:'About 100 of them were placed far behind Yi\'s line on the day of the battle.'},
+  {id:'sekibune1597', set:'myeongnyang', name:'Sekibune warships', era:'Imjin War, 1597', t:'ship', side:'t', st:[4,3,2,2],
+   good:'Grappling and boarding', beat:'Cannon at close range, in a narrow channel',
+   fact:'These middle-sized ships led the Japanese attack, because the big ones could not fit in the shallow strait.'},
+  {id:'jpfleet1597', set:'myeongnyang', name:'Japanese main fleet', era:'Imjin War, 1597', t:'gal', side:'t', st:[2,3,3,2],
+   good:'Sheer numbers', beat:'A strait too narrow to use them',
+   fact:'Yi counted 133 warships coming at him. Hundreds of supply ships followed behind.'},
+  // Chancellorsville, 1863
+  {id:'jackson1863', set:'chancellorsville', name:'Jackson\'s corps', era:'American Civil War, 1863', t:'inf', side:'g', st:[4,4,3,3],
+   good:'Long, fast marches and surprise attacks', beat:'Confusion in the dark',
+   fact:'On 2 May about 28,000 of them marched about 12 miles round the Union army in a single day.'},
+  {id:'anv1863', set:'chancellorsville', name:'Confederate infantry', era:'American Civil War, 1863', t:'inf', side:'g', st:[3,4,3,3],
+   good:'Holding a line against bigger numbers', beat:'Being spread too thin',
+   fact:'About 13,000 of them held Hooker\'s 70,000 in place while Jackson marched.'},
+  {id:'stuart1863', set:'chancellorsville', name:'Stuart\'s cavalry', era:'American Civil War, 1863', t:'cav', side:'g', st:[5,2,2,3],
+   good:'Scouting and screening a march', beat:'Dug-in infantry',
+   fact:'Stuart\'s riders found that the western end of Hooker\'s line was tied to nothing.'},
+  {id:'potomac1863', set:'chancellorsville', name:'Army of the Potomac', era:'American Civil War, 1863', t:'inf', side:'t', st:[3,4,4,3],
+   good:'Big numbers and plenty of guns', beat:'A commander who loses his nerve',
+   fact:'About 130,000 men, more than twice Lee\'s army.'},
+  {id:'xicorps1863', set:'chancellorsville', name:'XI Corps', era:'American Civil War, 1863', t:'inf', side:'t', st:[3,3,3,3],
+   good:'Holding a line facing the right way', beat:'An attack from the side',
+   fact:'Howard\'s corps faced south. Jackson\'s men came out of the woods from the west.'}
+];const CARD_SETS = {cowpens:['Cowpens, 1781',1], sedan:['Sedan, 1940',14], nile:['The Nile, 1798',17], waterloo:['Waterloo, 1815',28], hastings:['Hastings, 1066',4], britain:['Battle of Britain, 1940',8], gaugamela:['Gaugamela, 331 BC',9], marathon:['Marathon, 490 BC',13], bighorn:['Little Bighorn, 1876',29], alamein:['El Alamein, 1942',23], salamis:['Salamis, 480 BC',2], alesia:['Alesia, 52 BC',24], kursk:['Kursk, 1943',19], yorktown:['Yorktown, 1781',27], rorke:['Rorke\'s Drift, 1879',10], vicksburg:['Vicksburg, 1863',12], teutoburg:['Teutoburg Forest, AD 9',18], isandlwana:['Isandlwana, 1879',21], blenheim:['Blenheim, 1704',20], bannockburn:['Bannockburn, 1314',15], tannenberg:['Tannenberg, 1914',3], dienbienphu:['Dien Bien Phu, 1954',5], leuthen:['Leuthen, 1757',6], ainjalut:['Ain Jalut, 1260',7], sekigahara:['Sekigahara, 1600',11], focus:['Operation Focus, 1967',16], myeongnyang:['Myeongnyang, 1597',22], chancellorsville:['Chancellorsville, 1863',25]};
 const CARD_KEY='pg-cards-v1';
 const CARDBY = Object.fromEntries(CARDS.map(c=>[c.id,c]));
 let OWNED = (()=>{ try{ return new Set(JSON.parse(localStorage.getItem(CARD_KEY)||'[]')); }catch(e){ return new Set(); } })();
