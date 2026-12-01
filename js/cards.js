@@ -465,8 +465,49 @@ const CARDS = [
    fact:'About 130,000 men, more than twice Lee\'s army.'},
   {id:'xicorps1863', set:'chancellorsville', name:'XI Corps', era:'American Civil War, 1863', t:'inf', side:'t', st:[3,3,3,3],
    good:'Holding a line facing the right way', beat:'An attack from the side',
-   fact:'Howard\'s corps faced south. Jackson\'s men came out of the woods from the west.'}
-];const CARD_SETS = {cowpens:['Cowpens, 1781',1], sedan:['Sedan, 1940',14], nile:['The Nile, 1798',17], waterloo:['Waterloo, 1815',28], hastings:['Hastings, 1066',4], britain:['Battle of Britain, 1940',8], gaugamela:['Gaugamela, 331 BC',9], marathon:['Marathon, 490 BC',13], bighorn:['Little Bighorn, 1876',29], alamein:['El Alamein, 1942',23], salamis:['Salamis, 480 BC',2], alesia:['Alesia, 52 BC',24], kursk:['Kursk, 1943',19], yorktown:['Yorktown, 1781',27], rorke:['Rorke\'s Drift, 1879',10], vicksburg:['Vicksburg, 1863',12], teutoburg:['Teutoburg Forest, AD 9',18], isandlwana:['Isandlwana, 1879',21], blenheim:['Blenheim, 1704',20], bannockburn:['Bannockburn, 1314',15], tannenberg:['Tannenberg, 1914',3], dienbienphu:['Dien Bien Phu, 1954',5], leuthen:['Leuthen, 1757',6], ainjalut:['Ain Jalut, 1260',7], sekigahara:['Sekigahara, 1600',11], focus:['Operation Focus, 1967',16], myeongnyang:['Myeongnyang, 1597',22], chancellorsville:['Chancellorsville, 1863',25]};
+   fact:'Howard\'s corps faced south. Jackson\'s men came out of the woods from the west.'},
+  // Megiddo, 1918
+  {id:'dmc1918', set:'megiddo', name:'Desert Mounted Corps', era:'First World War, 1918', t:'cav', side:'g', st:[5,3,2,2],
+   good:'Riding deep behind a broken line', beat:'Machine guns in steep, rocky hills',
+   fact:'One of its divisions rode 70 miles in 34 hours, through the Musmus Pass to Afula and Beisan.'},
+  {id:'xxi1918', set:'megiddo', name:'XXI Corps infantry', era:'First World War, 1918', t:'inf', side:'g', st:[2,4,3,3],
+   good:'Breaking a trench line after a short, heavy bombardment', beat:'Keeping up with a fleeing enemy',
+   fact:'At 4:30 a.m. on 19 September, 385 guns opened fire to start their attack near the coast.'},
+  {id:'raf1918', set:'megiddo', name:'Royal Air Force', era:'First World War, 1918', t:'plane', side:'g', st:[5,3,1,5],
+   good:'Bombing columns packed on a narrow road', beat:'Taking and holding ground',
+   fact:'It routed the Seventh Army in the Wadi el Fara in about an hour. Lawrence wrote that the RAF lost four killed, and the Turks lost a corps.'},
+  {id:'dummy1918', set:'megiddo', name:'Dummy camps', era:'First World War, 1918', t:'cav', side:'g', st:[1,1,1,1],
+   good:'Fooling an enemy who is already looking that way', beat:'Anyone who comes close enough to see',
+   fact:'There were 15,000 canvas horses stuffed with straw, and 142 fires were lit in empty camps every night.'},
+  {id:'arab1918', set:'megiddo', name:'Arab Northern Army', era:'First World War, 1918', t:'cav', side:'g', st:[4,2,1,3],
+   good:'Cutting railways far behind the enemy', beat:'A pitched battle against trained infantry',
+   fact:'From 16 September it cut the railways around Deraa, the junction that fed the Ottoman armies.'},
+  {id:'yildirim1918', set:'megiddo', name:'Ottoman infantry', era:'First World War, 1918', t:'inf', side:'t', st:[2,3,3,3],
+   good:'Holding trenches in steep hills', beat:'Being cut off from its roads and railways',
+   fact:'Tired, hungry and short of supplies by 1918. About 75,000 surrendered before Damascus fell.'},
+  // Desert Storm, 1991
+  {id:'viicorps1991', set:'desertstorm', name:'VII Corps', era:'Gulf War, 1991', t:'arm', side:'g', st:[4,5,5,4],
+   good:'Huge armoured attacks across open desert', beat:'Minefields and trenches it has to drive straight into',
+   fact:'About 1,500 tanks. It drove 160 miles and took 22,000 prisoners in four days.'},
+  {id:'xviii1991', set:'desertstorm', name:'XVIII Airborne Corps', era:'Gulf War, 1991', t:'para', side:'g', st:[5,3,2,3],
+   good:'Landing by helicopter far behind the enemy', beat:'Tanks in open desert',
+   fact:'Its 101st Airborne Division made the largest air assault ever carried out in a single day.'},
+  {id:'marines1991', set:'desertstorm', name:'Marines and Arab forces', era:'Gulf War, 1991', t:'inf', side:'g', st:[3,4,4,3],
+   good:'Breaking through minefields and trenches', beat:'Being in two places at once',
+   fact:'They crossed into Kuwait at 4 a.m. on 24 February and met little resistance.'},
+  {id:'amph1991', set:'desertstorm', name:'Amphibious force', era:'Gulf War, 1991', t:'ship', side:'g', st:[2,3,3,4],
+   good:'Holding enemy divisions in place just by being there', beat:'Mined, defended beaches',
+   fact:'About 40 amphibious ships waited off Kuwait. The landing never came.'},
+  {id:'air1991', set:'desertstorm', name:'Coalition air forces', era:'Gulf War, 1991', t:'jet', side:'g', st:[5,4,2,5],
+   good:'Blinding an enemy before the ground war', beat:'Finishing off dug-in tank divisions alone',
+   fact:'The air campaign began on 17 January 1991, more than five weeks before the ground war.'},
+  {id:'iqfront1991', set:'desertstorm', name:'Iraqi frontline divisions', era:'Gulf War, 1991', t:'inf', side:'t', st:[1,2,3,3],
+   good:'Waiting behind minefields for an attack from the front', beat:'An attack from where they are not looking',
+   fact:'Their defences faced south and east, toward the border and the sea.'},
+  {id:'rg1991', set:'desertstorm', name:'Republican Guard', era:'Gulf War, 1991', t:'arm', side:'t', st:[3,4,4,3],
+   good:'Counter-attacks with Iraq\'s best tanks', beat:'Being hit from the side by a heavier force',
+   fact:'At Medina Ridge on 27 February, one of its divisions lost about 60 tanks in 45 minutes.'}
+];const CARD_SETS = {cowpens:['Cowpens, 1781',1], sedan:['Sedan, 1940',14], nile:['The Nile, 1798',17], waterloo:['Waterloo, 1815',28], hastings:['Hastings, 1066',4], britain:['Battle of Britain, 1940',8], gaugamela:['Gaugamela, 331 BC',9], marathon:['Marathon, 490 BC',13], bighorn:['Little Bighorn, 1876',29], alamein:['El Alamein, 1942',23], salamis:['Salamis, 480 BC',2], alesia:['Alesia, 52 BC',24], kursk:['Kursk, 1943',19], yorktown:['Yorktown, 1781',27], rorke:['Rorke\'s Drift, 1879',10], vicksburg:['Vicksburg, 1863',12], teutoburg:['Teutoburg Forest, AD 9',18], isandlwana:['Isandlwana, 1879',21], blenheim:['Blenheim, 1704',20], bannockburn:['Bannockburn, 1314',15], tannenberg:['Tannenberg, 1914',3], dienbienphu:['Dien Bien Phu, 1954',5], leuthen:['Leuthen, 1757',6], ainjalut:['Ain Jalut, 1260',7], sekigahara:['Sekigahara, 1600',11], focus:['Operation Focus, 1967',16], myeongnyang:['Myeongnyang, 1597',22], chancellorsville:['Chancellorsville, 1863',25], megiddo:['Megiddo, 1918',26], desertstorm:['Desert Storm, 1991',30]};
 const CARD_KEY='pg-cards-v1';
 const CARDBY = Object.fromEntries(CARDS.map(c=>[c.id,c]));
 let OWNED = (()=>{ try{ return new Set(JSON.parse(localStorage.getItem(CARD_KEY)||'[]')); }catch(e){ return new Set(); } })();

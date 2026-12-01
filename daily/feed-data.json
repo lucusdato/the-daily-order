@@ -171,6 +171,18 @@
    "war": "American Civil War",
    "year": "1863",
    "place": "Virginia, United States"
+  },
+  {
+   "day": 29,
+   "war": "First World War",
+   "year": "1918",
+   "place": "Palestine"
+  },
+  {
+   "day": 30,
+   "war": "Gulf War",
+   "year": "1991",
+   "place": "Kuwait and Iraq"
   }
  ]
 }

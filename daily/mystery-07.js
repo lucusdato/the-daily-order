@@ -321,3 +321,350 @@ PGD.mystery(25,{
            ['Robert K. Krick, Lee\'s Greatest Victory, American Heritage','https://www.americanheritage.com/lees-greatest-victory?page=5']],
   cards:{cs_jack:'jackson1863',cs_lee:'anv1863',cs_early:'anv1863',cs_stuart:'stuart1863',us_hook:'potomac1863',us_xi:'xicorps1863',us_sedg:'potomac1863'}
 });
+
+PGD.mystery(26,{
+  war:'First World War',
+  general:'Edmund Allenby',
+  pitch:'You are <b>Edmund Allenby</b>. Three tired Ottoman armies hold a line across Palestine, and their commander is sure he knows where you will strike. Use that, and finish them in a single blow.',
+  H:600,
+  terrain(){
+    let s=seaBg(600);
+    s+=land('M80 0 H400 V600 H60 Q90 450 70 300 Q60 150 80 0 Z','#c8b88a');
+    s+=`<path d="M180 190 Q240 212 330 226" fill="none" stroke="#a9a86e" stroke-width="30" stroke-linecap="round" opacity=".55"/>`;
+    s+=river('M362 0 Q352 300 370 600',6);
+    s+=mtn(118,160,18)+mtn(138,196,20)+mtn(158,238,20)+mtn(178,276,18)+mtn(222,330,18)+mtn(292,330,16)+mtn(232,420,18)+mtn(296,425,16)+mtn(262,520,18)+mtn(200,500,16);
+    s+=road('M95 570 L112 110')+road('M120 195 L235 210 L330 225')+road('M255 382 Q300 352 357 375')+road('M235 210 L232 280 L255 382');
+    s+=`<path d="M75 450 Q200 438 362 472" fill="none" stroke="#7a3a2a" stroke-width="2.5" stroke-dasharray="6 4"/>`;
+    s+=house(100,108)+house(215,135)+house(235,202,'#8a3a2a')+house(322,226)+house(255,382,'#8a3a2a')+house(232,280)+house(270,577)+house(96,560,'#8a3a2a');
+    s+=label(30,300,'Mediterranean',10,-90)+label(118,96,'Haifa',8)+label(215,121,'Nazareth',8)+label(240,190,'Afula',8)+label(322,212,'Beisan',8)
+      +label(272,238,'Jezreel Valley',9)+label(150,295,'Carmel ridge',8)+label(250,372,'Nablus',8)+label(310,345,'Wadi el Fara',8)+label(232,296,'Jenin',8)
+      +label(382,430,'Jordan Valley',9,90)+label(116,560,'Ludd',8)+label(270,594,'Jerusalem',8)+label(130,470,'Ottoman front line',8);
+    s+=compass(26,26);
+    return s+end(600);
+  },
+  lead:'September 1918, the last year of the First World War. Your army holds a line across Palestine, from the Mediterranean coast to the Jordan Valley. Facing it are three Ottoman armies under the German general Liman von Sanders: tired, short of food and supplies, and dug in from the sea to beyond the Jordan.',
+  sit:'19 September 1918, morning. Your infantry has smashed through the Ottoman line near the coast, and the Eighth Army there is falling apart. Behind the line, past the Carmel ridge, the Ottoman roads and railways all meet in the Jezreel Valley.',
+  mett:{
+    m:'Destroy the Ottoman armies in Palestine.',
+    e:'Three Ottoman armies, about 35,000 men at the front, in trenches from the coast to beyond the Jordan.',
+    t:'A flat coastal plain in the west, steep hills in the middle, and the Jordan Valley in the east. Behind the line, the Carmel ridge, with a few passes into the Jezreel Valley.',
+    tr:'About 57,000 infantry, 12,000 horsemen and 540 guns, and command of the air.',
+    ti:'Hours. If the Ottomans fall back in order, they will build a new line.'},
+  ground:[['Key terrain','The Jezreel Valley, where the Ottoman roads and railways meet.',[235,140,35]],
+          ['Avenue of approach','The coastal plain: flat, open and good going for horses.',[100,300,30]],
+          ['Obstacle','The Carmel ridge, crossed only by a few narrow passes.',[150,175,30]]],
+  q:'The line is broken near the coast. Which toy, sent where, traps the Ottoman armies?',
+  qs:'The gap is open: who goes where?',
+  toys:[['br_cav','Mounted Corps','the Desert Mounted Corps'],['br_inf','The infantry','the infantry'],['br_raf','The air force','your aircraft']],
+  zones:[['jezreel','The junctions',235,140,22,'north up the coast, then east through the Carmel passes to the junctions in the Jezreel Valley'],
+         ['chase','After the Eighth',150,250,18,'straight after the beaten Eighth Army as it falls back'],
+         ['hills','At the Seventh',240,315,18,'east along the front, into the Seventh Army in the hills']],
+  ans:{u:'br_cav',z:'jezreel'},
+  start:{br_inf:[125,290],br_cav:[100,305],br_dummy:[345,340,'decoy'],br_raf:[200,330],br_arab:[385,140],br_cmd:[180,375],ot_8:[140,272,'ko'],ot_7:[250,290],ot_4:[375,290],ot_cmd:[215,90]},
+  fbU:{br_cav:'Right toy. Horsemen are the only troops you have who can get far behind the enemy before he can react.',
+       br_inf:'Not this toy. Infantry on foot cannot get far behind the enemy before he gets away.',
+       br_raf:'Not this toy. Aircraft can bomb a junction, but they cannot take it and hold it.'},
+  fbZ:{jezreel:'Right place. Every Ottoman road and railway west of the Jordan runs through the Jezreel Valley. Hold it, and the armies to the south are cut off.',
+       chase:'Chasing them only pushes them back along their own roads, and they keep escaping to build a new line.',
+       hills:'The hills are steep and rocky, and the Seventh Army is still dug in there. Horses would be stopped cold.'},
+  fail:{
+    'br_cav@chase':{u:{ot_7:[290,215]},fire:[],ko:[],idle:['$'],
+      b:'The horsemen ride after the broken Eighth Army and round up stragglers. But nobody gets behind the Seventh Army, and it marches away along its roads to fight again.'},
+    'br_cav@hills':{fire:[['ot_7','$','rifle'],['$','ot_7','rifle']],ko:[],
+      b:'The horsemen struggle up the rocky hills, straight into the Seventh Army\'s trenches. Machine guns stop them, and the gap on the coast is left empty.'},
+    'br_inf@jezreel':{u:{ot_7:[290,215]},fire:[],ko:[],idle:['$'],
+      b:'The infantry sets off on foot for the far side of the Carmel ridge. Long before it gets there, the Seventh Army has marched away along its roads.'},
+    'br_inf@chase':{u:{ot_7:[290,215]},fire:[],ko:[],idle:['$'],
+      b:'The infantry presses on behind the broken Eighth Army. It takes ground, but on foot it is too slow to stop the Ottoman armies falling back.'},
+    'br_inf@hills':{fire:[['$','ot_7','rifle'],['ot_7','$','rifle']],ko:[],
+      b:'The infantry turns east and attacks the Seventh Army\'s trenches in the hills. It is slow, costly work, and nothing pours through the gap on the coast.'},
+    'br_raf@jezreel':{u:{ot_7:[290,215]},fire:[['$','ot_7','bomb']],ko:[],
+      b:'Your aircraft bomb the junctions again. They do damage, but planes cannot sit on a junction. The Ottoman roads stay open, and the armies get away.'},
+    'br_raf@chase':{fire:[['$','ot_7','bomb']],ko:[],
+      b:'Your aircraft bomb the fleeing Ottomans. They suffer, but nobody gets behind them, and your cavalry sits unused behind the gap.'},
+    'br_raf@hills':{fire:[['$','ot_7','bomb']],ko:[],
+      b:'Your aircraft bomb the Seventh Army in its trenches. It is hurt but still there, and nobody gets behind it.'}},
+  /* Three decisions (see tools/FORMAT.md). Decision 2 is the puzzle above.
+     Every zone is a real move: none sits where one of your toys already stands. Texts stay inside the scenes and sources.
+     br_cav is the Desert Mounted Corps; in decision 1 it is still in the Jordan Valley, where it spent the summer. */
+  stepsLive:true,
+  steps:[
+    {start:{br_inf:[115,345],br_cav:[315,350],br_dummy:[345,340],br_raf:[200,370],br_arab:[385,175],br_cmd:[180,375],ot_8:[120,290],ot_7:[250,290],ot_4:[375,290],ot_cmd:[215,90]},
+     after:[0,1],
+     qs:'Summer ends: where do the horsemen go?',
+     sit:'August 1918. Your mounted divisions have spent the hot summer in the Jordan Valley, at the eastern end of your line. Twice this year your raids have crossed the Jordan toward Amman. Now you are planning the big attack.',
+     q:'Which toy goes where, to set up the attack?',
+     intel:[['The enemy','After your two raids, Liman von Sanders expects the next attack in the Jordan Valley.'],
+            ['The coast','A flat, open plain, good going for horses. Behind the Ottoman line there, no reserves stand ready.'],
+            ['The middle','Steep, rocky hills with few roads.']],
+     toys:[['br_cav','Mounted Corps','the Desert Mounted Corps'],['br_dummy','Dummy camps','the dummy camps'],['br_raf','The air force','your aircraft']],
+     zones:[['coast','Behind the coast',80,360,18,'west by night, to the orchards behind the coast'],
+            ['amman','Over the Jordan',383,325,16,'east over the Jordan, toward Amman'],
+            ['hills','Into the hills',245,338,16,'into the steep hills in the middle of the line']],
+     ans:{u:'br_cav',z:'coast'},
+     hint:{u:'Which of these can ride far behind the enemy, once a hole is made?',z:'Where is the ground good for horses, and where is the enemy not looking?'},
+     fbU:{br_cav:'Right toy. Your horsemen are what can win this, if they can get through a gap. Where they wait is the question.',
+          br_dummy:'Not this toy. Dummy camps only fool the enemy where he is already looking. They belong in the Jordan Valley.',
+          br_raf:'Not this toy. Aircraft cannot break a line or ride through it. Their job is to keep enemy planes out of the sky.'},
+     fbZ:{coast:'Right place. Flat ground for horses, a thin line with no reserves behind it, and the enemy looking the other way.',
+          amman:'That is exactly where the enemy expects you after two raids. He is ready for it.',
+          hills:'Steep, rocky hills with few roads are the worst place for horses to break through.'},
+     fail:{coast:{ko:[],idle:['$']},
+           amman:{ko:[],idle:['$']},
+           hills:{ko:[],idle:['$']},
+           'br_cav@amman':{ko:[],fire:[['$','ot_4','rifle'],['ot_4','$','rifle']],
+             b:'A third raid over the Jordan hits the enemy exactly where he is waiting for it. The Fourth Army fights it off.'},
+           'br_cav@hills':{ko:[],fire:[['$','ot_7','rifle'],['ot_7','$','rifle']],
+             b:'The horsemen gather in the hills facing the Seventh Army. There is no room to ride, and the enemy can see them coming.'}}},
+    {after:[2],
+     hint:{u:'This job needs speed above everything.',z:'Do not chase the army. Go for the place that every army behind the line depends on.'},
+     intel:[['The gap','The Eighth Army\'s line near the coast is broken. No Ottoman reserves stand behind it.'],
+            ['Their lifeline','The Ottoman roads and railways all meet in the Jezreel Valley, around the town of Afula.'],
+            ['The Carmel ridge','A few narrow passes lead over it from the coastal plain into the valley. They are lightly guarded.']]},
+    {from:2, start:{ot_7:[288,232],br_inf:[200,262]}, after:[3,4],
+     qs:'They are escaping: who goes where?',
+     sit:'21 September. Your cavalry holds the Jezreel Valley from Afula to Beisan, so nobody gets out to the north. Now the Seventh Army has left Nablus and is heading east down the narrow Wadi el Fara road, to cross the Jordan and escape.',
+     q:'Which toy goes where, to stop the Seventh Army?',
+     intel:[['The column','Thousands of men, guns and wagons, packed nose to tail on a road through a narrow valley.'],
+            ['Your troops','The cavalry is the lid on the trap, from Afula to Beisan. The infantry is still fighting its way into Nablus, hours behind the column.'],
+            ['The sky','Your aircraft rule it. Enemy planes have hardly flown since the battle began.']],
+     toys:[['br_raf','The air force','your aircraft'],['br_cav','Mounted Corps','the Desert Mounted Corps'],['br_inf','The infantry','the infantry']],
+     zones:[['fara','Wadi el Fara',312,240,18,'to the Wadi el Fara road, where the column is packed tightest'],
+            ['nablus','Nablus',255,262,16,'to Nablus, the town the army has just left'],
+            ['deraa','To Deraa',380,190,16,'east over the Jordan, to the railway at Deraa']],
+     ans:{u:'br_raf',z:'fara'},
+     hint:{u:'What can reach a column miles away within the hour?',z:'Strike where the column cannot spread out or turn round.'},
+     fbU:{br_raf:'Right toy. Only aircraft can reach the column in time.',
+          br_cav:'Not this toy. The cavalry is the lid on the trap. Pull it south, and the road north is open again.',
+          br_inf:'Not this toy. The infantry is on foot and hours behind. The column would be over the river first.'},
+     fbZ:{fara:'Right place. In a narrow valley the column cannot spread out or turn round. Block the road there and it is stuck.',
+          nablus:'The army has already left Nablus. Only its rear guard is still there.',
+          deraa:'The Arab Northern Army is already cutting the railway at Deraa. The Seventh Army is escaping somewhere else.'},
+     fail:{fara:{ko:[],idle:['$']},
+           nablus:{ko:[],idle:['$']},
+           deraa:{ko:[],idle:['$']},
+           'br_raf@nablus':{ko:[],fire:[['$','ot_7','bomb']],
+             b:'Your aircraft bomb the town and the roads around it. The rear guard suffers, but the column in the valley keeps rolling toward the Jordan.'},
+           'br_raf@deraa':{ko:[],idle:['$'],u:{ot_7:[345,250]},
+             b:'Your aircraft fly east to Deraa, where the Arabs are already at work. Meanwhile the column in the Wadi el Fara reaches the Jordan crossings.'},
+           'br_cav@fara':{ko:[],fire:[['$','ot_7','rifle'],['ot_7','$','rifle']],
+             b:'The horsemen leave the valley and ride south over rough hills. By the time they reach the road, much of the column has slipped past, and the way north is open behind them.'},
+           'br_inf@fara':{ko:[],u:{ot_7:[345,250]},idle:['$'],
+             b:'The infantry sets off after the column on foot. It is far too slow, and the Seventh Army reaches the Jordan crossings first.'}}}],
+  clues:[
+    {cat:'m',t:'The passes',b:'Two narrow passes cross the Carmel ridge from the coastal plain into the Jezreel Valley. Scouts say they are lightly guarded.'},
+    {cat:'e',card:'yildirim1918'},
+    {cat:'e',t:'Their lifeline',b:'Every Ottoman army west of the Jordan is supplied along roads and railways that meet around Afula, in the Jezreel Valley.'},
+    {cat:'tr',card:'dmc1918'},
+    {cat:'m',t:'Go deep',b:'Do not chase the beaten army. Get in behind it, at the place where its roads all meet, and it has nowhere left to go.'}],
+  deduce:[['The gap near the coast is open.','Pour through it fast.'],
+          ['Only horsemen are fast enough to get far behind the line.','Send the Desert Mounted Corps.'],
+          ['All the Ottoman roads meet in the Jezreel Valley.','Ride for Afula.']],
+  scenes:(()=>{
+    const S=[], at=(prev,ch)=>Object.assign({},prev,ch);
+    let p={br_inf:[115,345],br_cav:[315,350],br_dummy:[345,340],br_raf:[200,370],br_arab:[385,175],br_cmd:[180,375],ot_8:[120,290],ot_7:[250,290],ot_4:[375,290],ot_cmd:[215,90]};
+    const add=(s,ch,o)=>{ p=at(p,ch); S.push(Object.assign({s,u:at(p,{})},o)); };
+    add(0,{br_cav:[95,368,'hide'],br_dummy:[345,340,'decoy'],br_raf:[200,330]},
+      {a:[['g',315,350,200,365,98,366]],t:'Look one way',
+       b:'In August your mounted divisions leave the Jordan Valley in night marches, each stage starting about 8 in the evening and ending before dawn, and camp in orchards near the coast. In the valley they leave 15,000 canvas horses stuffed with straw. Mules drag branches to raise dust, and 142 campfires are lit every night. Your aircraft keep German planes from taking a close look.'});
+    add(1,{br_arab:[385,140],br_inf:[125,290],br_cav:[100,305],ot_8:[140,272,'ko']},
+      {a:[['g',115,345,124,294],['g',95,368,100,308]],t:'The line breaks',
+       b:'From 16 September the Arab Northern Army cuts the railways around Deraa. At 1 a.m. on 19 September a big bomber hits the telephone exchange at Afula, cutting Liman von Sanders off from his armies, and other aircraft bomb the Seventh Army\'s headquarters at Nablus. At 4:30 a.m. 385 guns open fire near the coast. Twenty minutes later your infantry attacks, and within hours the Eighth Army\'s line is broken.',
+       fire:[['br_raf','ot_7','bomb'],['br_inf','ot_8','cannon'],['br_inf','ot_8','rifle'],['ot_8','br_inf','rifle']]});
+    add(1,{br_cav:[235,140],br_inf:[135,262],ot_cmd:[245,40,'exit']},
+      {a:[['g',100,305,112,180,235,142],['t',215,90,245,42]],t:'Through the passes',
+       b:'Within hours the Desert Mounted Corps is riding north up the coast. That night one division goes through the Musmus Pass, and at about 8 a.m. on 20 September its lancers ride into Afula. By evening they hold Beisan too: 70 miles in 34 hours. Another division rides into Nazareth, where Liman von Sanders has his headquarters, but he gets away.'});
+    add(2,{br_raf:[300,228],ot_7:[300,238,'ko'],br_inf:[245,262]},
+      {a:[['g',200,330,298,230]],t:'The Wadi el Fara',
+       b:'Your aircraft find the Seventh Army\'s column in the Wadi el Fara and bomb and machine-gun it, wave after wave. The attack had been planned to last five hours. The Seventh Army is routed in about 60 minutes. The wreckage stretches for over 6 miles: 87 guns, 55 lorries and 837 wagons are found destroyed or left behind.',
+       fire:[['br_raf','ot_7','bomb']]});
+    add(2,{ot_4:[388,60,'exit'],br_arab:[372,105],br_cav:[300,95]},
+      {a:[['t',375,290,388,64],['g',235,140,298,98]],t:'On to Damascus',
+       b:'From 22 September the Fourth Army falls back from Amman toward Deraa and Damascus, bombed from the air and attacked by Arab forces. The Arabs take Deraa, and on 1 October Australian horsemen ride into Damascus. About 75,000 Ottoman soldiers surrender. Your army has lost about 1,164 men killed or missing.',
+       fire:[['br_arab','ot_4','rifle'],['br_raf','ot_4','bomb']]});
+    return S;
+  })(),
+  video:{id:'xQRsLjjEQl4',t:'Allied Breakthroughs In Palestine And Macedonia I THE GREAT WAR Week 217',ch:'The Great War',v:254739},
+  sources:[['Wikipedia: Battle of Megiddo (1918)','https://en.wikipedia.org/wiki/Battle_of_Megiddo_(1918)'],
+           ['Wikipedia: Capture of Afulah and Beisan','https://en.wikipedia.org/wiki/Capture_of_Afulah_and_Beisan'],
+           ['Wikipedia: Occupation of the Jordan Valley','https://en.wikipedia.org/wiki/Occupation_of_the_Jordan_Valley'],
+           ['Wikipedia: Battle of Nablus (1918)','https://en.wikipedia.org/wiki/Battle_of_Nablus_(1918)'],
+           ['National Army Museum: Battle of Megiddo','https://www.nam.ac.uk/explore/battle-megiddo']],
+  cards:{br_inf:'xxi1918',br_cav:'dmc1918',br_dummy:'dummy1918',br_raf:'raf1918',br_arab:'arab1918',ot_8:'yildirim1918',ot_7:'yildirim1918',ot_4:'yildirim1918'}
+});
+
+PGD.mystery(30,{
+  war:'Gulf War',
+  general:'Norman Schwarzkopf',
+  pitch:'You are <b>Norman Schwarzkopf</b>. A huge Iraqi army has dug in to hold Kuwait, and it has built its defences for the attack it expects. Plan the war on the ground and win it fast, with as few losses as you can.',
+  H:600,
+  terrain(){
+    let s=felt('#d6c08a',600);
+    s+=sea('M300 600 V375 Q330 330 360 345 Q380 300 400 300 V600 Z');
+    s+=river('M0 105 Q150 135 300 187 Q330 202 352 240',7);
+    s+=road('M0 128 Q150 152 292 204');
+    s+=`<path d="M0 390 L250 375 L300 375" fill="none" stroke="#7a5a3a" stroke-width="2" stroke-dasharray="6 4"/><path d="M200 375 L230 240 L300 300" fill="none" stroke="#7a5a3a" stroke-width="2" stroke-dasharray="6 4"/>`;
+    s+=`<path d="M210 375 Q260 369 300 375" fill="none" stroke="#5a3a20" stroke-width="5" opacity=".35"/>`;
+    s+=house(285,322)+house(296,330,'#8a3a2a')+house(300,196)+house(306,204,'#8a3a2a');
+    s+=label(262,300,'Kuwait',10)+label(284,346,'Kuwait City',8)+label(120,300,'Iraq',12)+label(150,470,'Saudi Arabia',12)+label(355,470,'Persian Gulf',9)
+      +label(252,405,'Border defences',8)+label(300,182,'Basra',8)+label(80,104,'Euphrates River',8)+label(150,172,'Highway 8',8);
+    s+=compass(26,580);
+    return s+end(600);
+  },
+  lead:'August 1990. Iraq has invaded and taken Kuwait. A coalition led by the United States and backed by the United Nations has gathered a huge force in Saudi Arabia. This battle looks only at the military plan for the war, not its wider politics.',
+  sit:'Autumn 1990. At first you had only one army corps to attack with, and your own analysts said it could only win after bombing had destroyed half the Iraqi army. Now a second corps is coming, and you can plan something bigger.',
+  mett:{
+    m:'Free Kuwait and break the Iraqi army\'s ability to fight, with as few losses as possible.',
+    e:'A large Iraqi army dug in along Kuwait\'s southern border and coast, with the Republican Guard, its best tank divisions, waiting in southern Iraq.',
+    t:'Flat, open desert. Kuwait\'s coast invites a landing from the sea. West of Kuwait the Iraqi border is barely defended.',
+    tr:'Over 600,000 troops from more than 30 countries, overwhelming air power, and a force of Marines on ships.',
+    ti:'An air campaign comes first. The ground attack follows.'},
+  ground:[['Key terrain','The open desert west of Kuwait, past the end of the Iraqi defences.',[80,280,40]],
+          ['Obstacle','Minefields, trenches and sand walls along the Kuwait border.',[255,255,30]],
+          ['Avenue of approach','The coast, where a landing from the sea would come.',[330,250,30]]],
+  q:'Iraq\'s defences face south and east. Which toy, sent where, makes your main attack?',
+  qs:'Planning the attack: who goes where?',
+  toys:[['co_vii','VII Corps','VII Corps and its tanks'],['co_marines','Marines and Arabs','the Marines and Arab forces'],['co_amph','Amphibious force','the amphibious force']],
+  zones:[['west','Far to the west',70,300,22,'far out to the west, into the empty desert past the end of the Iraqi line'],
+         ['border','Into Kuwait',250,272,16,'straight north into the minefields and trenches on the Kuwait border'],
+         ['coast','The beaches',315,240,16,'onto the beaches of the Kuwait coast']],
+  ans:{u:'co_vii',z:'west'},
+  start:{co_xviii:[215,322],co_vii:[245,318],co_marines:[278,302],co_amph:[355,322],co_air:[180,370],co_cmd:[150,375],iq_front:[250,240],iq_coast:[320,215],iq_rg:[240,140],iq_cmd:[300,110]},
+  fbU:{co_vii:'Right toy. VII Corps is your heavy fist, with about 1,500 tanks. The main blow has to come from it.',
+       co_marines:'Not this toy. The Marines and Arab forces are what keeps Iraqi eyes on Kuwait. Their job is to attack where the enemy expects it.',
+       co_amph:'Not this toy. The ships are worth most as a threat. While they sit offshore, Iraqi divisions have to stay and watch the beaches.'},
+  fbZ:{west:'Right place. The Iraqi defences face south and east. Out west the desert is open and barely held, and nobody is looking.',
+       border:'Straight into minefields, trenches and sand walls is where the enemy is strongest and most ready. The losses would be heavy.',
+       coast:'The coast is mined and defended. A landing there is exactly what Iraq is waiting for.'},
+  fail:{
+    'co_vii@border':{fire:[['iq_front','$','tank'],['$','iq_front','tank']],ko:[],
+      b:'VII Corps drives straight into the minefields and trenches. It is the attack Iraq built its defences for, and the losses are heavy.'},
+    'co_vii@coast':{fire:[['iq_coast','$','tank'],['$','iq_coast','tank']],ko:[],
+      b:'The tanks grind up the coast, straight through the thickest Iraqi defences, which face exactly this way. The losses are heavy.'},
+    'co_marines@west':{u:{iq_rg:[190,200]},fire:[],ko:[],idle:['$'],
+      b:'The Marines head out west. With nobody attacking into Kuwait, Iraq is free to turn its reserves toward the desert.'},
+    'co_marines@border':{u:{iq_rg:[245,185]},fire:[['$','iq_front','rifle'],['iq_front','$','rifle']],ko:[],
+      b:'The Marines attack into Kuwait. But with no big blow coming from anywhere else, Iraq can meet them head on with its reserves.'},
+    'co_marines@coast':{fire:[['iq_coast','$','rifle'],['$','iq_coast','rifle']],ko:[],
+      b:'The Marines go straight at the coastal defences, which face this way and are waiting. The losses are heavy.'},
+    'co_amph@west':{u:{iq_coast:[290,240]},fire:[],ko:[],idle:['$'],
+      b:'Ships cannot sail into the desert. With no threat from the sea, the Iraqi divisions on the coast are free to move.'},
+    'co_amph@border':{u:{iq_coast:[290,240]},fire:[],ko:[],idle:['$'],
+      b:'Ships cannot reach the land border. With no threat from the sea, the Iraqi divisions on the coast are free to move.'},
+    'co_amph@coast':{fire:[['iq_coast','$','cannon'],['$','iq_coast','cannon']],ko:[],
+      b:'The Marines storm the mined beaches. The landing Iraq has prepared for costs many lives.'}},
+  /* Three decisions (see tools/FORMAT.md). Decision 1 is the puzzle above.
+     Every zone is a real move: none sits where one of your toys already stands. Texts stay inside the scenes and sources. */
+  stepsLive:true,
+  steps:[
+    {after:[0,1],
+     hint:{u:'Which of these packs the biggest punch, and can move a long way?',z:'Which way is every Iraqi trench and gun facing? Go where they are not looking.'},
+     intel:[['Iraqi defences','Minefields, trenches and sand walls along the Kuwait border, facing south, and more along the coast, facing the sea.'],
+            ['The west','Flat, open desert, with hardly any Iraqi troops in it.'],
+            ['Your forces','VII Corps has the most tanks. The Marines are ready, some on land and some on ships.']]},
+    {from:1, after:[2,3],
+     qs:'The ground war starts: who goes where?',
+     sit:'24 February 1991, 4 a.m. After more than five weeks of bombing, the ground war begins. The Marines and Arab forces are breaking into Kuwait, and the ships offshore still look ready to land. Far out west, your forces wait past the end of the Iraqi line.',
+     q:'Which toy goes where, to shut the Iraqi army\'s way home?',
+     intel:[['The way home','Highway 8 runs beside the Euphrates River, from Basra to Baghdad. It is the road the Iraqi army would use to get away.'],
+            ['XVIII Airborne Corps','Helicopter troops and light, fast forces, at the far western end of your line.'],
+            ['Republican Guard','Iraq\'s best tank divisions, waiting north of Kuwait.']],
+     toys:[['co_xviii','XVIII Airborne','XVIII Airborne Corps'],['co_marines','Marines and Arabs','the Marines and Arab forces'],['co_amph','Amphibious force','the amphibious force']],
+     zones:[['euphrates','The Euphrates',120,92,18,'deep into Iraq, to the highway along the Euphrates'],
+            ['guard','At the Guard',225,165,16,'straight at the Republican Guard\'s tank divisions'],
+            ['kcity','Kuwait City',282,212,14,'to Kuwait City']],
+     ans:{u:'co_xviii',z:'euphrates'},
+     hint:{u:'Who can get far behind the enemy in a single day?',z:'Do not hit their strongest troops. Cut the road they would use to get away.'},
+     fbU:{co_xviii:'Right toy. Helicopters can carry troops far behind the enemy in hours.',
+          co_marines:'Not this toy. The Marines are fighting their way into Kuwait, far to the east. They cannot be in two places.',
+          co_amph:'Not this toy. Ships cannot get anywhere near the Euphrates.'},
+     fbZ:{euphrates:'Right place. Cut the highway, and the Iraqi army has no road home.',
+          guard:'Light helicopter troops sent straight at tank divisions would be torn apart.',
+          kcity:'Kuwait City is already the target of the attack from the south. Nobody would be guarding the back door.'},
+     fail:{euphrates:{ko:[],idle:['$']},
+           guard:{ko:[],idle:['$']},
+           kcity:{ko:[],idle:['$']},
+           'co_xviii@guard':{ko:[],fire:[['iq_rg','$','tank'],['$','iq_rg','rifle']],
+             b:'The helicopter troops land in front of the Republican Guard\'s tanks. Light troops cannot stand up to tanks in open desert.'},
+           'co_xviii@kcity':{ko:[],idle:['$'],
+             b:'XVIII Airborne Corps flies to Kuwait City, which is already under attack. Nobody closes the road home, and the Iraqi army can still get away.'},
+           'co_marines@euphrates':{ko:[],idle:['$'],
+             b:'The Marines turn away from Kuwait for a march of hundreds of miles. They never get there in time, and the attack into Kuwait stalls without them.'},
+           'co_marines@guard':{ko:[],fire:[['iq_rg','$','tank'],['$','iq_rg','rifle']],
+             b:'The Marines march north at the Republican Guard and meet its tanks in the open. Nobody closes the road home.'}}},
+    {from:3, after:[4,5],
+     qs:'The Guard is still there: who goes where?',
+     sit:'26 February. VII Corps has broken through at the western end of the Iraqi line and is deep inside Iraq. The highway along the Euphrates is cut. The Republican Guard, Iraq\'s best tank divisions, still stands to the east, north of Kuwait.',
+     q:'Which toy goes where, to finish the Iraqi army?',
+     intel:[['Republican Guard','Iraq\'s best tank divisions. The bombing has hurt them less than the rest of the Iraqi army.'],
+            ['VII Corps','About 1,500 tanks, deep inside Iraq.'],
+            ['Kuwait City','The Marines and Arab forces are closing in on it from the south.']],
+     toys:[['co_vii','VII Corps','VII Corps and its tanks'],['co_air','Air forces','your air forces'],['co_marines','Marines and Arabs','the Marines and Arab forces']],
+     zones:[['guard','East at the Guard',212,165,16,'east, into the side of the Republican Guard'],
+            ['baghdad','North to Baghdad',150,45,16,'north up the road toward Baghdad'],
+            ['kcity','Kuwait City',290,212,14,'south-east, to Kuwait City']],
+     ans:{u:'co_vii',z:'guard'},
+     hint:{u:'Which of these can beat the best tank divisions Iraq has?',z:'Which enemy force can still fight, and is about to get away?'},
+     fbU:{co_vii:'Right toy. Only your heavy tanks can break the best divisions Iraq has.',
+          co_air:'Not this toy. The bombing has hurt the Guard less than the rest of the Iraqi army. Breaking it takes tanks.',
+          co_marines:'Not this toy. The Marines are fighting for Kuwait City and its airport, far from the Guard.'},
+     fbZ:{guard:'Right place. The Guard is Iraq\'s best force and the heart of its army. Hit it from the side before it gets away.',
+          baghdad:'Your orders are to free Kuwait and break the army that took it. Baghdad is far beyond that.',
+          kcity:'The Marines and Arab forces are already closing in on the city. Your tanks are needed against the Guard.'},
+     fail:{guard:{ko:[],fire:[['$','iq_rg','tank'],['iq_rg','$','tank']]},
+           baghdad:{ko:[],idle:['$']},
+           kcity:{ko:[],idle:['$']},
+           'co_air@guard':{ko:[],fire:[['$','iq_rg','bomb']],
+             b:'Your aircraft bomb the Guard again. It is hurt, but its tanks keep moving, and some of them get away north.'},
+           'co_marines@guard':{ko:[],fire:[['$','iq_rg','rifle'],['iq_rg','$','tank']],
+             b:'The Marines turn away from Kuwait City and march north into the Guard\'s tanks. They are too far away and too lightly armed for this fight.'},
+           'co_vii@kcity':{ko:[],fire:[['$','iq_front','tank'],['iq_front','$','tank']],
+             b:'VII Corps turns toward Kuwait City, where the Marines and Arab forces are already closing in. Behind it, the Republican Guard slips away.'},
+           'co_marines@baghdad':{ko:[],idle:['$'],
+             b:'The Marines leave Kuwait for a march toward Baghdad, hundreds of miles away. The fight for Kuwait City stalls without them.'}}}],
+  clues:[
+    {cat:'m',t:'The empty desert',b:'West of Kuwait the Iraqi defences just stop. Beyond them is flat, open desert, barely watched or held.'},
+    {cat:'e',card:'iqfront1991'},
+    {cat:'e',t:'Which way they face',b:'Iraqi minefields, trenches and guns face south along the Kuwait border and east toward the sea. That is where they expect you.'},
+    {cat:'tr',card:'viicorps1991'},
+    {cat:'m',t:'Hook round',b:'Let the attacks Iraq expects hold its attention. Send your heaviest force wide around the end of its line, where nobody is looking.'}],
+  deduce:[['Iraq\'s defences face south and east.','Do not attack where they face.'],
+          ['The west is open and empty.','Go round that way.'],
+          ['The main blow needs the most tanks.','Send VII Corps.']],
+  scenes:(()=>{
+    const S=[], at=(prev,ch)=>Object.assign({},prev,ch);
+    let p={co_xviii:[215,322],co_vii:[245,318],co_marines:[278,302],co_amph:[355,322],co_air:[180,370],co_cmd:[150,375],iq_front:[250,240],iq_coast:[320,215],iq_rg:[240,140],iq_cmd:[300,110]};
+    const add=(s,ch,o)=>{ p=at(p,ch); S.push(Object.assign({s,u:at(p,{})},o)); };
+    add(0,{co_air:[215,215]},
+      {a:[['g',180,370,212,218]],t:'The air war',
+       b:'On 17 January 1991 the air campaign begins. For more than a month, coalition aircraft bomb Iraq\'s air force, its command centres and its army. Iraq\'s ability to see what your forces are doing is largely knocked out.',
+       fire:[['co_air','iq_front','bomb'],['co_air','iq_rg','bomb'],['co_air','iq_cmd','bomb']]});
+    add(0,{co_xviii:[45,305],co_vii:[118,305]},
+      {a:[['g',215,322,130,330,48,306],['g',245,318,180,330,120,306]],t:'Going west',
+       b:'With Iraq blinded, two whole army corps move west across the desert, with all their fuel and supplies. The 101st Airborne Division alone moves about 300 miles. At sea, thousands of Marines on ships pose as a landing force, and leaflets warn Iraqi troops that the Marines are coming.'});
+    add(1,{co_marines:[262,258]},
+      {a:[['g',278,302,263,262]],t:'Into Kuwait',
+       b:'At 4 a.m. on 24 February the Marines cross into Kuwait, through barbed wire, minefields and trenches. They meet little resistance, mostly soldiers who want to surrender. Offshore, the battleships Missouri and Wisconsin shell Failaka Island, to keep Iraq expecting a landing.',
+       fire:[['co_marines','iq_front','rifle'],['iq_front','co_marines','rifle'],['co_amph','iq_coast','cannon']]});
+    add(1,{co_xviii:[112,95],co_vii:[150,228]},
+      {a:[['g',45,305,70,200,110,98],['g',118,305,148,232]],t:'The back door',
+       b:'The 101st Airborne flies the biggest helicopter assault ever made in a single day and sets up a base deep inside Iraq. The next day its 3rd Brigade lands by the Euphrates and cuts Highway 8, the road from Basra to Baghdad. Meanwhile VII Corps breaks through at the western end of the Iraqi line and drives north, and the Marines push on into Kuwait.',
+       fire:[['co_marines','iq_front','rifle'],['iq_front','co_marines','rifle']]});
+    add(2,{co_vii:[218,160],iq_rg:[240,143,'ko']},
+      {a:[['g',150,228,214,164]],t:'The Guard',
+       b:'VII Corps swings east into the side of the Republican Guard. Battles at 73 Easting, Norfolk and Medina Ridge are among the biggest tank battles in American history. At Medina Ridge on 27 February, American tanks destroy about 60 Iraqi tanks in 45 minutes.',
+       fire:[['co_vii','iq_rg','tank'],['iq_rg','co_vii','tank'],['co_air','iq_rg','bomb'],['co_marines','iq_front','rifle']]});
+    add(2,{co_marines:[282,232],iq_front:[252,240,'ko'],iq_coast:[320,215,'ko']},
+      {a:[['g',262,258,280,236]],t:'100 hours',
+       b:'On 27 February Saddam Hussein orders a retreat. Marines take Kuwait\'s airport, and Kuwaiti forces free Kuwait City. At 8 a.m. on 28 February a ceasefire begins, about 100 hours after the ground war started. VII Corps alone has taken 22,000 prisoners. Some Republican Guard units do escape north, and people still argue about stopping when you did.',
+       fire:[['co_marines','iq_front','rifle'],['co_marines','iq_coast','rifle'],['co_air','iq_coast','bomb']]});
+    return S;
+  })(),
+  video:{id:'jS-g2JjQSJ4',t:'Desert Storm: The Gulf War 1990-1991 (Documentary)',ch:'Real Time History',v:7640624},
+  sources:[['Air and Space Forces Magazine: The Strategy of Desert Storm','https://www.airandspaceforces.com/article/0106storm/'],
+           ['U.S. Army: Veterans remember Gulf War 25 years later','https://www.army.mil/article/154353/veterans_remember_gulf_war_25_years_later'],
+           ['Stars and Stripes: Left hook deception hastened Gulf War\'s end','https://www.stripes.com/special-reports/the-gulf-war-25-year-anniversary/left-hook-deception-hastened-gulf-war-s-end-1.388681'],
+           ['Wikipedia: Gulf War','https://en.wikipedia.org/wiki/Gulf_War'],
+           ['Wikipedia: Liberation of Kuwait campaign','https://en.wikipedia.org/wiki/Liberation_of_Kuwait_campaign']],
+  cards:{co_xviii:'xviii1991',co_vii:'viicorps1991',co_marines:'marines1991',co_amph:'amph1991',co_air:'air1991',iq_front:'iqfront1991',iq_coast:'iqfront1991',iq_rg:'rg1991'}
+});
