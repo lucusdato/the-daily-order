@@ -1,0 +1,7 @@
+# Short links for sharing: the source rides on the path so a posted link shows no tracking tag.
+# js/retain.js reads ?ref= and clears it from the address bar.
+# Note: /via/:src is handled by functions/via/[src].js for reliable query-string encoding across all deploy modes.
+/x /?ref=x 302
+/x/ /?ref=x 302
+/share /?ref=share 302
+/share/ /?ref=share 302
