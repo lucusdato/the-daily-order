@@ -1,0 +1,17 @@
+{
+  "name": "the-daily-order-v2",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4173",
+    "prep-assets": "node tools/prep-assets.mjs"
+  },
+  "devDependencies": {
+    "sharp": "^0.34.1",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}
