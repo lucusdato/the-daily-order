@@ -1,5 +1,6 @@
 import type { SimState, Vec2 } from '../sim/types.ts';
 import type { IsoCamera } from './camera.ts';
+import { isSquadVisible } from '../sim/engine.ts';
 
 export function minimapToWorld(
   state: SimState,
@@ -148,9 +149,10 @@ export function renderMinimap(
   ctx.lineWidth = 1;
   ctx.strokeRect(0.5, 0.5, cw - 1, ch - 1);
 
-  // Squad pips
+  // Squad pips (respects Fog of War visibility!)
   for (const sq of state.squads) {
     if (sq.aliveCount <= 0 || sq.exited) continue;
+    if (!isSquadVisible(state, sq)) continue;
     const x = sq.x * sx;
     const y = sq.y * sy;
     const isSel = selectedIds.has(sq.id);
@@ -165,9 +167,30 @@ export function renderMinimap(
         ? battle.playerColor
         : battle.enemyColor;
     ctx.fillRect(-sz * 1.35, -sz * 0.72, sz * 2.7, sz * 1.44);
-    ctx.strokeStyle = isSel ? '#7dff8e' : sq.engaged ? '#ffdf6b' : 'rgba(0,0,0,0.68)';
-    ctx.lineWidth = isSel ? 1.6 : 0.8;
+    ctx.strokeStyle = sq.def.archetype === 'commander'
+      ? '#ffd860'
+      : isSel
+        ? '#7dff8e'
+        : sq.engaged
+          ? '#ffdf6b'
+          : 'rgba(0,0,0,0.68)';
+    ctx.lineWidth = sq.def.archetype === 'commander' || isSel ? 1.8 : 0.8;
     ctx.strokeRect(-sz * 1.35, -sz * 0.72, sz * 2.7, sz * 1.44);
+    ctx.restore();
+  }
+
+  // Pulsing alert beacons on minimap so off-screen threats are unmissable!
+  const pulse = (performance.now() * 0.0025) % 1;
+  for (const al of state.alerts) {
+    const ax = al.x * sx;
+    const ay = al.y * sy;
+    ctx.save();
+    ctx.globalAlpha = 1 - pulse;
+    ctx.strokeStyle = al.kind === 'king' ? '#ffd85c' : al.kind === 'danger' ? '#ff5a4f' : '#ffb74d';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(ax, ay, 4 + pulse * 14, 0, Math.PI * 2);
+    ctx.stroke();
     ctx.restore();
   }
 

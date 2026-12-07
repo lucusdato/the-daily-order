@@ -1,35 +1,49 @@
-import type { BattleDef, BeatDef, Formation, SimState, SquadState } from '../sim/types.ts';
+import type {
+  BattleDef,
+  BattleModifiers,
+  BeatDef,
+  SimState,
+  SquadState,
+  WarbandCardId,
+} from '../sim/types.ts';
 import type { GameAssets } from '../render/assets.ts';
 import { formatClock, getMoraleLabel, getStaminaLabel } from '../sim/stats.ts';
+import { getLivingPlayerSquadCount } from '../sim/engine.ts';
 import {
   ALL_BATTLES,
+  formatTimeUntilNextDaily,
+  getCommanderRank,
   getDailyKey,
+  getMedalMeta,
   getTodaysDailyBattle,
   loadProgress,
   recordBattleResult,
 } from '../battles/registry.ts';
+import { getDoctrineDef, getUniversalRoleIcon } from '../battles/warband.ts';
 import { renderReplayPair } from './replayView.ts';
+import { hitTestWarMapPin, renderWarMap } from './warMap.ts';
+import type { TutorialPrompt } from './tutorial.ts';
+import { markTutorialSeen } from './tutorial.ts';
 
 export interface HUDCallbacks {
-  onStart: (paused: boolean) => void;
+  onStartWave: () => void;
+  onStartTutorial: () => void;
   onResume: () => void;
   onRestart: () => void;
   onSwitchBattle: (battleId: string) => void;
+  onChangeModifiers: (mods: BattleModifiers) => void;
+  onCycleDoctrine: () => void;
   onTogglePause: () => void;
-  onSetSpeed: (speed: number) => void;
-  onCycleCamera: () => void;
-  onToggleLabels: () => void;
+  onRotateMap: (delta: number) => void;
+  onFocusPoint: (x: number, y: number, zoom?: number) => void;
+  onFocusCommander: () => void;
   onToggleMute: () => void;
-  onSelectGroup: (group: number) => void;
-  onSelectSquad: (id: string) => void;
-  onOrderAttackMoveMode: () => void;
+  onClickWarbandCard: (cardId: WarbandCardId) => void;
+  onDeselectSquad: () => void;
   onOrderYield: () => void;
   onOrderHold: () => void;
-  onOrderKite: () => void;
-  onOrderPlantStakes: () => void;
-  onSetFormation: (fmt: Formation) => void;
-  onTriggerRally: () => void;
   onConcede: () => void;
+  onPortraitOverride: () => void;
 }
 
 function el<T extends HTMLElement>(id: string): T {
@@ -43,16 +57,17 @@ function getCommanderPortraitKey(battle: BattleDef): string {
 
 export class GameHUD {
   private lastLogCount = 0;
+  private lastAlertSig = '';
   private beatToastTimer: number | null = null;
+  private starPopupTimer: number | null = null;
   private debriefShown = false;
   private replayPlaying = false;
   private replayProgress = 0;
   private replayLastTs = 0;
   private startedOnce = false;
   private currentBattleId = '';
-
-  private starEls: HTMLDivElement[] = [];
-  private tooltipEl = el<HTMLDivElement>('star-tooltip');
+  private currentBaseBattleId = '';
+  private hoveredMapPinId: string | null = null;
 
   constructor(private cb: HUDCallbacks) {
     this.bindStaticEvents();
@@ -70,16 +85,71 @@ export class GameHUD {
       if (e.target === el('battles-modal')) this.hideBattlesModal();
     });
 
+    // Deploy / Wave Breather Banner actions
+    el('btn-scout-begin').addEventListener('click', () => {
+      this.startedOnce = true;
+      this.cb.onStartWave();
+    });
+    el('btn-doctrine').addEventListener('click', () => this.cb.onCycleDoctrine());
+    el('btn-scout-warroom').addEventListener('click', () => this.showBattlesModal());
+
+    // Mobile Minimap Toggle & Portrait Override
+    el('btn-mini-toggle').addEventListener('click', () => {
+      el('minimap-panel').classList.toggle('open');
+    });
+    el('btn-portrait-override').addEventListener('click', () => {
+      this.cb.onPortraitOverride();
+    });
+
+    // Interactive Campaign War Map hover & click
+    const warMap = el<HTMLCanvasElement>('war-map-canvas');
+    warMap.addEventListener('mousemove', (e) => {
+      const hit = hitTestWarMapPin(warMap, e.clientX, e.clientY);
+      this.hoveredMapPinId = hit ? hit.battleId : null;
+      warMap.style.cursor = hit ? 'pointer' : 'default';
+    });
+    warMap.addEventListener('mouseleave', () => {
+      this.hoveredMapPinId = null;
+    });
+    warMap.addEventListener('click', (e) => {
+      const hit = hitTestWarMapPin(warMap, e.clientX, e.clientY);
+      if (hit) {
+        this.hideBattlesModal();
+        this.startedOnce = false;
+        this.cb.onSwitchBattle(hit.battleId);
+      }
+    });
+
+    // Challenge Mutators & Flip Sides checkboxes inside Compact Drawer
+    const syncMods = () => {
+      const mods: BattleModifiers = {
+        flipped: el<HTMLInputElement>('chk-flip').checked,
+        noPause: el<HTMLInputElement>('chk-nopause').checked,
+        fogOfWar: el<HTMLInputElement>('chk-fog').checked,
+      };
+      this.cb.onChangeModifiers(mods);
+    };
+    el('chk-flip').addEventListener('change', syncMods);
+    el('chk-nopause').addEventListener('change', syncMods);
+    el('chk-fog').addEventListener('change', syncMods);
+
     el('btn-start-battle').addEventListener('click', () => {
       this.startedOnce = true;
       this.hideBriefing();
-      this.cb.onStart(false);
+      this.cb.onStartWave();
     });
-    el('btn-start-paused').addEventListener('click', () => {
+    el('btn-picker-tutorial').addEventListener('click', () => {
       this.startedOnce = true;
-      this.hideBriefing();
-      this.cb.onStart(true);
+      this.hideBattlesModal();
+      this.cb.onStartTutorial();
     });
+    el('btn-tut-skip').addEventListener('click', () => {
+      markTutorialSeen();
+      this.startedOnce = false;
+      this.cb.onSwitchBattle('cannae');
+    });
+    el('king-pill').addEventListener('click', () => this.cb.onFocusCommander());
+    el('btn-start-paused').addEventListener('click', () => this.hideBriefing());
     el('btn-resume-battle').addEventListener('click', () => {
       this.hideBriefing();
       this.cb.onResume();
@@ -92,34 +162,19 @@ export class GameHUD {
     el('btn-end-early').addEventListener('click', () => this.cb.onConcede());
 
     el('btn-pause').addEventListener('click', () => this.cb.onTogglePause());
-    document.querySelectorAll<HTMLButtonElement>('.speed-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const sp = Number(btn.dataset.speed || '1');
-        this.cb.onSetSpeed(sp);
-      });
-    });
-    el('btn-cam').addEventListener('click', () => this.cb.onCycleCamera());
-    el('btn-pins').addEventListener('click', () => this.cb.onToggleLabels());
+    el('btn-rot-l').addEventListener('click', () => this.cb.onRotateMap(-1));
+    el('btn-rot-r').addEventListener('click', () => this.cb.onRotateMap(1));
     el('btn-audio').addEventListener('click', () => this.cb.onToggleMute());
 
-    // Bottom order buttons
-    document.querySelectorAll<HTMLButtonElement>('[data-order]').forEach((btn) => {
+    // Contextual Living-Squad Pill buttons
+    document.querySelectorAll<HTMLButtonElement>('[data-stance]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const ord = btn.dataset.order;
-        if (ord === 'attackMove') this.cb.onOrderAttackMoveMode();
-        else if (ord === 'yield') this.cb.onOrderYield();
-        else if (ord === 'hold') this.cb.onOrderHold();
-        else if (ord === 'kite') this.cb.onOrderKite();
+        const st = btn.dataset.stance;
+        if (st === 'hold') this.cb.onOrderHold();
+        else if (st === 'yield') this.cb.onOrderYield();
       });
     });
-    el('btn-stakes').addEventListener('click', () => this.cb.onOrderPlantStakes());
-    document.querySelectorAll<HTMLButtonElement>('[data-fmt]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const fmt = btn.dataset.fmt as Formation;
-        this.cb.onSetFormation(fmt);
-      });
-    });
-    el('btn-rally').addEventListener('click', () => this.cb.onTriggerRally());
+    el('btn-deselect').addEventListener('click', () => this.cb.onDeselectSquad());
 
     // Debrief tabs
     document.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
@@ -136,7 +191,13 @@ export class GameHUD {
     });
     el('btn-next-battle').addEventListener('click', () => {
       this.hideDebrief();
-      const idx = ALL_BATTLES.findIndex((b) => b.id === this.currentBattleId);
+      if (this.currentBattleId === 'cannae_tutorial') {
+        markTutorialSeen();
+        this.startedOnce = false;
+        this.cb.onSwitchBattle('cannae');
+        return;
+      }
+      const idx = ALL_BATTLES.findIndex((b) => b.id === this.currentBaseBattleId);
       const next = ALL_BATTLES[(idx + 1) % ALL_BATTLES.length];
       this.startedOnce = false;
       this.cb.onSwitchBattle(next.id);
@@ -162,94 +223,77 @@ export class GameHUD {
   initBattle(state: SimState, isNewBattle = false): void {
     const b = state.battle;
     this.currentBattleId = b.id;
+    this.currentBaseBattleId = state.baseBattleId;
     if (isNewBattle) this.startedOnce = false;
 
     document.title = `The Daily Order · ${b.name} ${b.year}`;
     el('battle-title').textContent = `${b.name.toUpperCase()} ${b.year}`;
-    el('lbl-player').textContent = b.playerFaction.toUpperCase();
-    el('lbl-enemy').textContent = b.enemyFaction.toUpperCase();
+    el('wave-goal').textContent = state.waveConfig.goalLine;
 
-    // Dynamic faction colors on top bar dots & momentum track
-    const leftDot = document.querySelector<HTMLElement>('#army-left-tag .dot');
-    const rightDot = document.querySelector<HTMLElement>('#army-right-tag .dot');
-    if (leftDot) leftDot.style.background = b.playerColor;
-    if (rightDot) rightDot.style.background = b.enemyColor;
-    el('mom-player').style.background = `linear-gradient(180deg, ${b.playerColor}, #142230)`;
-    el('mom-enemy').style.background = `linear-gradient(180deg, ${b.enemyColor}, #2a1212)`;
+    // Sync Doctrine pill
+    this.refreshDoctrineButton(state);
 
-    // Dynamic rally button tooltip
-    el('btn-rally').title = `${b.rallyName} (B) — ${b.playerCommander} boosts nearby morale`;
+    // Sync Battle Mode / Mutator toggles
+    const isTut = state.baseBattleId === 'cannae_tutorial';
+    el('brief-mutators').classList.toggle('hidden', isTut);
+    el<HTMLInputElement>('chk-flip').checked = state.modifiers.flipped;
+    el<HTMLInputElement>('chk-nopause').checked = state.modifiers.noPause;
+    el<HTMLInputElement>('chk-fog').checked = state.modifiers.fogOfWar;
+    const baseBattle = ALL_BATTLES.find((x) => x.id === state.baseBattleId);
+    if (baseBattle) {
+      el('lbl-flip').textContent = state.modifiers.flipped
+        ? `⚔ Flipped: Playing ${baseBattle.enemyFaction}`
+        : `⚔ Flip Sides (${baseBattle.enemyFaction})`;
+    }
 
-    // Dynamic bottom log hint
-    const hasStakesBattle = b.squads.some((s) => s.side === 'player' && (s.archetype === 'archer'));
-    el('log-hint-text').innerHTML = hasStakesBattle
-      ? 'Right-click move · <b>Right-drag</b> line · <kbd>F</kbd> plant stakes · <kbd>Space</kbd> pause · <kbd>B</kbd> rally'
-      : b.holdDuration
-        ? 'Right-click move · <kbd>H</kbd> brace wall · <b>Rotate tired hoplites!</b> · <kbd>Space</kbd> pause · <kbd>B</kbd> rally'
-        : 'Right-click move · <b>Right-drag</b> draw line · <kbd>Space</kbd> pause · <kbd>R</kbd> yield · <kbd>B</kbd> rally';
-
-    // Dynamic clock styling for hold-the-pass battles
-    el('battle-clock').classList.toggle('hold-mode', Boolean(b.holdDuration));
-
-    // Populate Briefing Modal
-    el('brief-eyebrow').textContent = `ORDER #${b.orderNumber} · ${b.war.toUpperCase()} · ${b.date.toUpperCase()} · ${b.place.toUpperCase()}`;
+    // Populate Compact 3-line Drawer
+    el('brief-eyebrow').textContent = `ORDER #${b.orderNumber} · ${b.name.toUpperCase()} · ${b.year}`;
     el('brief-title').textContent = `The Battle of ${b.name}`;
-    el('brief-hook').textContent = b.briefingHook;
-    el('brief-army-hdr').textContent = `Your Army · ${b.playerCommander}`;
-    el('brief-forces').innerHTML = b.briefingForces
-      .map(
-        (f) =>
-          `<li><strong>${f.label}${f.key ? ` <kbd>${f.key}</kbd>` : ''}</strong> — ${f.text}</li>`,
-      )
-      .join('');
-    el('brief-situation').innerHTML = b.briefingSituation;
+    el('brief-hook').textContent = `${state.waveConfig.goalLine}. Read the red enemy arrows, drop troops in your green zone, and tap any living squad to redirect them in slow-mo!`;
 
     // Reset debrief replay header & next button label
     el('replay-hist-hdr').textContent = `ACTUAL HISTORY (${b.year})`;
-    const nextIdx = (ALL_BATTLES.findIndex((x) => x.id === b.id) + 1) % ALL_BATTLES.length;
-    el('btn-next-battle').textContent = `Next: ${ALL_BATTLES[nextIdx].name} →`;
+    if (b.id === 'cannae_tutorial') {
+      el('btn-next-battle').textContent = 'Play Full Battle of Cannae →';
+    } else {
+      const nextIdx = (ALL_BATTLES.findIndex((x) => x.id === state.baseBattleId) + 1) % ALL_BATTLES.length;
+      el('btn-next-battle').textContent = `Next: ${ALL_BATTLES[nextIdx].name} →`;
+    }
 
     this.lastLogCount = 0;
+    this.lastAlertSig = '';
     this.debriefShown = false;
     this.replayPlaying = false;
     this.replayProgress = 0;
-    el('log-list').innerHTML = '';
-    el('multi-strip').dataset.sig = '';
+    el('mini-log').innerHTML = '';
+    el('alert-stack').innerHTML = '';
     this.hideDebrief();
-
-    // Update streak pill
     this.refreshStreakPill();
 
-    // Build 5 Historical Beat stars under momentum meter
-    const starsWrap = el('beat-stars');
-    starsWrap.innerHTML = '';
-    this.starEls = state.beats.map((br) => {
-      const s = document.createElement('div');
-      s.className = 'beat-star';
-      s.textContent = '★';
-      s.addEventListener('mouseenter', (e) => this.showStarTooltip(e, br.def, br.unlocked));
-      s.addEventListener('mousemove', (e) => this.moveStarTooltip(e));
-      s.addEventListener('mouseleave', () => this.tooltipEl.classList.add('hidden'));
-      starsWrap.appendChild(s);
-      return s;
-    });
-
-    // Build quick group chips for groups actually present in this battle
-    const gBar = el('group-bar');
-    gBar.innerHTML = '';
-    const groups = Object.keys(b.groupLabels)
-      .map(Number)
-      .sort((a, c) => a - c);
-    for (const g of groups) {
-      const chip = document.createElement('button');
-      chip.className = 'grp-chip';
-      chip.dataset.grp = String(g);
-      chip.innerHTML = `<span class="g-key">${g}</span><span>${b.groupLabels[g]}</span><span class="g-hp"></span>`;
-      chip.addEventListener('click', () => this.cb.onSelectGroup(g));
-      gBar.appendChild(chip);
+    // Build 4 Universal Clash Warband Cards in bottom deck!
+    const deckWrap = el('warband-cards');
+    deckWrap.innerHTML = '';
+    for (const cardDef of state.waveConfig.deck) {
+      const btn = document.createElement('button');
+      btn.className = `w-card${cardDef.kind === 'signature' ? ' sig-card' : ''}`;
+      btn.dataset.cardId = cardDef.id;
+      btn.title = `${cardDef.roleLabel} (${cardDef.historicalName}) · Cost ${cardDef.cost} Gold · ${cardDef.counterTag}`;
+      btn.innerHTML = `
+        <img src="./assets/portraits/${cardDef.portraitKey}.webp" alt="${cardDef.historicalName}" />
+        <span class="wc-role-ico">${cardDef.icon}</span>
+        <span class="wc-cost">🪙${cardDef.cost}</span>
+        <div class="wc-foot">
+          <div class="wc-role">${cardDef.roleLabel}</div>
+          <div class="wc-tag">${cardDef.counterTag}</div>
+          <div class="wc-hist">${cardDef.historicalName}</div>
+        </div>
+        <div class="wc-status hidden"></div>
+      `;
+      btn.addEventListener('click', () => this.cb.onClickWarbandCard(cardDef.id));
+      deckWrap.appendChild(btn);
     }
 
-    // Populate "How It Really Went" story tab
+    // Populate "How It Really Went" historical story tab (after the match!)
     const storyEl = el('debrief-story');
     storyEl.innerHTML = `
       <div class="story-phase">
@@ -277,6 +321,13 @@ export class GameHUD {
     `;
   }
 
+  refreshDoctrineButton(state: SimState): void {
+    const doc = getDoctrineDef(state.doctrineId);
+    const btn = el('btn-doctrine');
+    btn.textContent = `${doc.icon} ${doc.shortName} ▾`;
+    btn.title = `Active Commander Doctrine: ${doc.name} — ${doc.desc} (Tap to switch)`;
+  }
+
   private refreshStreakPill(): void {
     const prog = loadProgress();
     const pill = el('streak-pill');
@@ -288,20 +339,40 @@ export class GameHUD {
     }
   }
 
+  showPortraitGuard(show: boolean): void {
+    el('portrait-guard').classList.toggle('hidden', !show);
+  }
+
+  showStarPopup(stars: number, label: string): void {
+    el('sp-stars').textContent = '★'.repeat(stars) + '☆'.repeat(Math.max(0, 3 - stars));
+    el('sp-label').textContent = label;
+    const pop = el('star-popup');
+    pop.classList.remove('hidden');
+    if (this.starPopupTimer !== null) window.clearTimeout(this.starPopupTimer);
+    this.starPopupTimer = window.setTimeout(() => {
+      pop.classList.add('hidden');
+    }, 2400);
+  }
+
   showBattlesModal(): void {
     const prog = loadProgress();
     const daily = getTodaysDailyBattle();
     const dayKey = getDailyKey();
+    const rank = getCommanderRank(prog);
     el('battles-eyebrow').textContent = `THE DAILY ORDER · ${dayKey} · ${ALL_BATTLES.length} PLAYABLE BATTLES`;
     el('battles-streak-num').textContent = String(prog.streak);
+    const nextRankStr = rank.nextTitle ? ` (${rank.points}/${rank.nextPoints} pts to ${rank.nextTitle})` : ' · MAX RANK';
+    el('battles-rank-line').textContent = `🎖 ${rank.title}${nextRankStr} · Next Daily Order in ${formatTimeUntilNextDaily()}`;
 
     const grid = el('battle-cards-grid');
     grid.innerHTML = '';
     for (const b of ALL_BATTLES) {
       const rec = prog.records[b.id];
       const isDaily = b.id === daily.id;
-      const isCurrent = b.id === this.currentBattleId;
+      const isCurrent = b.id === this.currentBaseBattleId;
       const portKey = getCommanderPortraitKey(b);
+      const med = rec?.bestMedal ? getMedalMeta(rec.bestMedal) : null;
+      const bothTag = rec?.won && rec?.wonFlipped ? ' · ⚔×2' : '';
       const card = document.createElement('button');
       card.className = `b-card${isCurrent ? ' current' : ''}`;
       card.innerHTML = `
@@ -318,17 +389,19 @@ export class GameHUD {
         <div class="b-card-foot">
           <span class="b-diff">${b.difficulty}</span>
           ${
-            rec && rec.won
-              ? `<span class="b-record-won">✓ Won · Best ${rec.bestEcho}%</span>`
-              : rec && rec.plays > 0
-                ? `<span class="b-record-new">Best ${rec.bestEcho}% · ${rec.plays} play${rec.plays === 1 ? "" : "s"}</span>`
-                : `<span class="b-record-new">${isCurrent ? 'Selected' : 'Unplayed →'}</span>`
+            rec && rec.won && med && rec.bestMedal !== 'none'
+              ? `<span class="b-card-medal">${med.icon} ${med.short} · ${rec.bestScore || rec.bestEcho}${bothTag}</span>`
+              : rec && rec.won
+                ? `<span class="b-record-won">✓ Won · Best ${rec.bestEcho}%${bothTag}</span>`
+                : rec && rec.plays > 0
+                  ? `<span class="b-record-new">Best ${rec.bestEcho}% · ${rec.plays} play${rec.plays === 1 ? '' : 's'}</span>`
+                  : `<span class="b-record-new">${isCurrent ? 'Selected' : 'Unplayed →'}</span>`
           }
         </div>
       `;
       card.addEventListener('click', () => {
         this.hideBattlesModal();
-        if (b.id !== this.currentBattleId) {
+        if (b.id !== this.currentBaseBattleId) {
           this.startedOnce = false;
           this.cb.onSwitchBattle(b.id);
         }
@@ -336,6 +409,7 @@ export class GameHUD {
       grid.appendChild(card);
     }
 
+    renderWarMap(el<HTMLCanvasElement>('war-map-canvas'), ALL_BATTLES, prog, this.currentBaseBattleId, this.hoveredMapPinId);
     el('battles-modal').classList.remove('hidden');
   }
 
@@ -347,27 +421,11 @@ export class GameHUD {
     return !el('battles-modal').classList.contains('hidden');
   }
 
-  private showStarTooltip(e: MouseEvent, def: BeatDef, unlocked: boolean): void {
-    this.tooltipEl.innerHTML = unlocked
-      ? `<strong>★ ${def.title} (+${def.momentumBoost} Momentum)</strong>${def.historyNote}`
-      : `<strong>Hidden Historical Beat</strong>${def.hint}`;
-    this.tooltipEl.classList.remove('hidden');
-    this.moveStarTooltip(e);
-  }
-
-  private moveStarTooltip(e: MouseEvent): void {
-    const x = Math.min(window.innerWidth - 275, Math.max(12, e.clientX - 120));
-    this.tooltipEl.style.left = `${x}px`;
-    this.tooltipEl.style.top = `${e.clientY + 18}px`;
-  }
-
   showBriefing(isMenu: boolean): void {
     el('briefing-modal').classList.remove('hidden');
     const resume = this.startedOnce && isMenu;
     el('btn-start-battle').classList.toggle('hidden', resume);
-    el('btn-start-paused').classList.toggle('hidden', resume);
     el('btn-resume-battle').classList.toggle('hidden', !resume);
-    el('btn-restart-modal').classList.toggle('hidden', !resume);
   }
 
   hideBriefing(): void {
@@ -395,7 +453,7 @@ export class GameHUD {
     if (this.beatToastTimer !== null) window.clearTimeout(this.beatToastTimer);
     this.beatToastTimer = window.setTimeout(() => {
       toast.classList.add('hidden');
-    }, 4200);
+    }, 3400);
   }
 
   setModeHint(text: string | null): void {
@@ -407,227 +465,220 @@ export class GameHUD {
     }
   }
 
-  setToggleStates(labelsOn: boolean, muted: boolean, camPreset: string): void {
-    el('btn-pins').classList.toggle('active', labelsOn);
+  setToggleStates(_labelsOn: boolean, muted: boolean, _camPreset: string): void {
     const aBtn = el('btn-audio');
     aBtn.classList.toggle('active', !muted);
     aBtn.textContent = muted ? '🔇' : '🔊';
-    const cBtn = el('btn-cam');
-    cBtn.title = `Camera: ${camPreset} (Press V to cycle)`;
-    cBtn.classList.toggle('active', camPreset !== 'command');
   }
 
-  update(state: SimState, selectedIds: Set<string>, assets: GameAssets): void {
-    // 1. Live soldier counts
-    let pAlive = 0, eAlive = 0;
-    for (const sq of state.squads) {
-      if (sq.exited) continue;
-      if (sq.side === 'player') pAlive += sq.aliveCount;
-      else eAlive += sq.aliveCount;
-    }
-    el('count-player').textContent = String(pAlive);
-    el('count-enemy').textContent = String(eAlive);
+  update(
+    state: SimState,
+    selectedIds: Set<string>,
+    _assets: GameAssets,
+    tutorialPrompt?: TutorialPrompt | null,
+    armedCardId?: WarbandCardId | null,
+  ): void {
+    // 0. Wave Deploy / Between-Wave Banner
+    const showWaveBanner =
+      (state.wavePhase === 'deploy' || state.wavePhase === 'intermission') &&
+      !this.isAnyModalOpen() &&
+      !state.outcome;
+    const banner = el('scout-banner');
+    banner.classList.toggle('hidden', !showWaveBanner);
 
-    // 2. Momentum bar & Beat stars
-    const share = Math.round(state.momentumShare);
-    el('mom-player').style.width = `${share}%`;
-    el('mom-enemy').style.width = `${100 - share}%`;
-    el('mom-needle').style.left = `${share}%`;
-
-    state.beats.forEach((br, idx) => {
-      const s = this.starEls[idx];
-      if (!s) return;
-      const was = s.classList.contains('unlocked');
-      if (br.unlocked && !was) {
-        s.classList.add('unlocked');
-        s.onmouseenter = (e) => this.showStarTooltip(e, br.def, true);
+    const waveNum = Math.min(state.waveTotal, state.waveIndex + 1);
+    const curWave = state.waveConfig.waves[state.waveIndex];
+    if (showWaveBanner && curWave) {
+      if (state.wavePhase === 'deploy') {
+        el('scout-eyebrow').textContent = `DEPLOY · WAVE 1 / ${state.waveTotal} · ${curWave.title.toUpperCase()}`;
+        el('scout-msg').textContent = curWave.subtitle;
+        el('btn-scout-begin').textContent = '⚔ FIGHT!';
+        el('btn-doctrine').classList.remove('hidden');
+        el('btn-scout-warroom').classList.remove('hidden');
+      } else {
+        const secs = Math.max(1, Math.ceil(state.waveTimer));
+        el('scout-eyebrow').textContent = `NEXT WAVE IN ${secs}s · ${curWave.title.toUpperCase()}`;
+        el('scout-msg').textContent = curWave.subtitle;
+        el('btn-scout-begin').textContent = `⚔ Send Wave ${waveNum} Now`;
+        el('btn-doctrine').classList.add('hidden');
+        el('btn-scout-warroom').classList.add('hidden');
       }
-    });
+    }
+
+    // 1. Top Bar: Wave Pill, 3 Stars & Commander Health Pill
+    const waveBadge = el('wave-badge');
+    waveBadge.textContent =
+      state.wavePhase === 'intermission'
+        ? `WAVE ${waveNum} IN ${Math.max(1, Math.ceil(state.waveTimer))}s`
+        : `WAVE ${waveNum} / ${state.waveTotal}`;
+    waveBadge.classList.toggle('intermission', state.wavePhase === 'intermission');
+
+    const cmd = state.squads.find((s) => s.side === 'player' && s.def.archetype === 'commander');
+    const kingPill = el('king-pill');
+    if (cmd) {
+      const hpRatio = Math.max(0, cmd.aliveCount / Math.max(1, cmd.initialCount));
+      el('king-name').textContent = cmd.def.shortName;
+      const fill = el('king-hp-fill');
+      fill.style.width = `${Math.round(hpRatio * 100)}%`;
+      fill.style.background = hpRatio > 0.6 ? '#62c456' : hpRatio > 0.3 ? '#ebad38' : '#f04b40';
+      kingPill.classList.toggle('danger', cmd.aliveCount > 0 && (cmd.engaged || hpRatio <= 0.65));
+      kingPill.classList.toggle('dead', cmd.aliveCount <= 0);
+    }
+
+    for (let i = 1; i <= 3; i++) {
+      el(`lstar-${i}`).classList.toggle('earned', state.liveStars >= i);
+    }
+    if (state.pendingStarPopup) {
+      this.showStarPopup(state.pendingStarPopup.stars, state.pendingStarPopup.label);
+      state.pendingStarPopup = null;
+    }
+
+    // 2. Clickable Tactical Alert Stack
+    const alertSig = state.alerts.map((a) => `${a.id}:${a.title}:${a.detail}`).join('|');
+    if (alertSig !== this.lastAlertSig) {
+      this.lastAlertSig = alertSig;
+      const stack = el('alert-stack');
+      stack.innerHTML = '';
+      for (const al of state.alerts) {
+        const btn = document.createElement('button');
+        btn.className = `alert-pill ${al.kind}`;
+        btn.innerHTML = `<div class="a-title">${al.title}</div><div class="a-detail">${al.detail}</div>`;
+        btn.addEventListener('click', () => this.cb.onFocusPoint(al.x, al.y, 1.24));
+        stack.appendChild(btn);
+      }
+    }
+
+    // 3. Tutorial card (only in tutorial battle)
+    const tutCard = el('tutorial-card');
+    if (tutorialPrompt && !this.isAnyModalOpen()) {
+      tutCard.classList.remove('hidden');
+      el('tut-step').textContent = `TUTORIAL · STEP ${tutorialPrompt.stepIndex} / ${tutorialPrompt.totalSteps}`;
+      el('tut-title').textContent = tutorialPrompt.title;
+      el('tut-body').innerHTML = tutorialPrompt.body;
+    } else {
+      tutCard.classList.add('hidden');
+    }
 
     if (state.pendingBeatToast) {
       this.showBeatToast(state.pendingBeatToast);
       state.pendingBeatToast = null;
     }
 
-    // 3. Clock (shows Hold countdown on Thermopylae!), pause & speed buttons
-    if (state.battle.holdDuration) {
-      const rem = Math.max(0, state.battle.holdDuration - state.time);
-      el('battle-clock').textContent = `HOLD ${formatClock(rem)}`;
-    } else {
-      el('battle-clock').textContent = formatClock(state.time);
-    }
-    const pBtn = el('btn-pause');
-    pBtn.textContent = state.paused ? '▶' : '⏸';
-    pBtn.classList.toggle('active', state.paused && !state.outcome);
-    el('pause-ribbon').classList.toggle('hidden', !state.paused || this.isAnyModalOpen() || Boolean(state.outcome));
+    // 4. Clock & Pause button
+    el('battle-clock').textContent = formatClock(state.time);
+    const pBtn = el<HTMLButtonElement>('btn-pause');
+    pBtn.textContent = state.modifiers.noPause ? '🔒' : state.paused ? '▶' : '⏸';
+    pBtn.classList.toggle('active', state.paused && state.wavePhase !== 'deploy' && !state.outcome);
+    el('pause-ribbon').classList.toggle(
+      'hidden',
+      !state.paused || state.wavePhase === 'deploy' || this.isAnyModalOpen() || Boolean(state.outcome),
+    );
 
-    document.querySelectorAll<HTMLButtonElement>('.speed-btn').forEach((btn) => {
-      btn.classList.toggle('active', Number(btn.dataset.speed) === state.speed);
-    });
+    // 5. Clash Gold/Momentum Bar + Squad Cap + 4 Warband Cards!
+    const wholeGold = Math.floor(state.gold + 0.001);
+    el('gold-num').textContent = String(wholeGold);
+    el('gold-fill').style.width = `${Math.min(100, (state.gold / Math.max(1, state.maxGold)) * 100)}%`;
 
-    // 4. Control group chips
-    document.querySelectorAll<HTMLButtonElement>('.grp-chip').forEach((chip) => {
-      const g = Number(chip.dataset.grp);
-      const members = state.squads.filter((s) => s.side === 'player' && s.controlGroup === g);
-      const active = members.some((m) => selectedIds.has(m.id));
-      const alive = members.reduce((a, m) => a + (m.exited ? 0 : m.aliveCount), 0);
-      const init = members.reduce((a, m) => a + m.initialCount, 0);
-      const allRouted = members.length > 0 && members.every((m) => m.routing || m.exited || m.aliveCount === 0);
-      chip.classList.toggle('active', active);
-      chip.classList.toggle('routed', allRouted);
-      const dot = chip.querySelector<HTMLSpanElement>('.g-hp');
-      if (dot) {
-        const r = init > 0 ? alive / init : 0;
-        dot.style.background = allRouted ? '#8e857a' : r > 0.6 ? '#53b848' : r > 0.35 ? '#e0a534' : '#d6453a';
+    const livingSquads = getLivingPlayerSquadCount(state);
+    const isFull = livingSquads >= state.maxPlayerSquads;
+    const capPill = el('squad-cap-pill');
+    capPill.textContent = `${livingSquads} / ${state.maxPlayerSquads} SQUADS`;
+    capPill.classList.toggle('full', isFull);
+
+    document.querySelectorAll<HTMLButtonElement>('.w-card[data-card-id]').forEach((btn) => {
+      const cid = btn.dataset.cardId as WarbandCardId;
+      const def = state.waveConfig.deck.find((d) => d.id === cid);
+      if (!def) return;
+      const canAfford = state.gold + 0.001 >= def.cost;
+      const blockedByCap = def.kind === 'squad' && isFull;
+      const playable = canAfford && !blockedByCap && !state.outcome;
+
+      btn.classList.toggle('armed', armedCardId === cid);
+      btn.classList.toggle('cant-afford', !playable);
+      const statusEl = btn.querySelector<HTMLElement>('.wc-status');
+      if (statusEl) {
+        if (armedCardId === cid) {
+          statusEl.textContent = 'TAP MAP!';
+          statusEl.classList.remove('hidden');
+        } else if (blockedByCap) {
+          statusEl.textContent = '5/5 FULL';
+          statusEl.classList.remove('hidden');
+        } else {
+          statusEl.classList.add('hidden');
+        }
       }
     });
 
-    // 5. Bottom-left selected unit portrait card
-    this.updateUnitPanel(state, selectedIds, assets);
+    // 6. Contextual Living-Squad Pill (ONLY visible when a living squad is tapped & no card is armed!)
+    this.updateSelectionStrip(state, selectedIds, Boolean(armedCardId));
 
-    // 6. Battle log ticker
+    // 7. Compact 2-line Mini Log Ticker (desktop)
     if (state.logs.length !== this.lastLogCount) {
-      const list = el('log-list');
-      for (let i = this.lastLogCount; i < state.logs.length; i++) {
-        const entry = state.logs[i];
-        const row = document.createElement('div');
-        row.className = `log-item ${entry.kind}`;
-        row.innerHTML = `<span class="lt">${formatClock(entry.time)}</span><span>${entry.text}</span>`;
-        list.appendChild(row);
-      }
       this.lastLogCount = state.logs.length;
-      list.scrollTop = list.scrollHeight;
+      const mini = el('mini-log');
+      const recent = state.logs.slice(-2);
+      mini.innerHTML = recent.map((e) => `<div class="mini-log-row ${e.kind}">${e.text}</div>`).join('');
     }
 
-    // 7. Debrief modal trigger + live replay animation
+    // 8. Debrief modal trigger + replay & War Room refresh
     if (state.outcome && !this.debriefShown) {
       this.openDebrief(state);
     }
     if (!el('debrief-modal').classList.contains('hidden')) {
       this.tickReplay(state);
+      el('debrief-countdown').textContent = `Next Daily Order in ${formatTimeUntilNextDaily()}`;
+    }
+    if (this.isBattlesOpen()) {
+      const prog = loadProgress();
+      const rank = getCommanderRank(prog);
+      const nextRankStr = rank.nextTitle ? ` (${rank.points}/${rank.nextPoints} pts to ${rank.nextTitle})` : ' · MAX RANK';
+      el('battles-rank-line').textContent = `🎖 ${rank.title}${nextRankStr} · Next Daily Order in ${formatTimeUntilNextDaily()}`;
+      renderWarMap(el<HTMLCanvasElement>('war-map-canvas'), ALL_BATTLES, prog, this.currentBaseBattleId, this.hoveredMapPinId);
     }
   }
 
-  private updateUnitPanel(state: SimState, selectedIds: Set<string>, assets: GameAssets): void {
-    const b = state.battle;
+  private updateSelectionStrip(state: SimState, selectedIds: Set<string>, cardArmed: boolean): void {
+    const strip = el('selection-strip');
     const selected: SquadState[] = [];
     for (const sq of state.squads) {
       if (selectedIds.has(sq.id) && sq.aliveCount > 0 && !sq.exited) selected.push(sq);
     }
 
-    const imgEl = el<HTMLImageElement>('unit-portrait');
-    const factionEl = el('portrait-faction');
-    const nameEl = el('unit-name');
-    const metaEl = el('unit-meta');
-    const multiEl = el('multi-strip');
-    const barsEl = el('unit-bars');
-
-    const cmdSquad = state.squads.find((s) => s.side === 'player' && s.def.archetype === 'commander');
-    const primary = selected[0] ?? cmdSquad ?? state.squads[0];
-    const portUrl = assets.portraits[primary.def.portraitKey] ?? `./assets/portraits/${primary.def.portraitKey}.webp`;
-    if (imgEl.getAttribute('src') !== portUrl) imgEl.src = portUrl;
-
-    const isPlayerSel = selected.length > 0 && selected.every((s) => s.side === 'player');
-    factionEl.textContent = primary.side === 'player' ? b.playerFaction.toUpperCase() : b.enemyFaction.toUpperCase();
-    factionEl.className = 'faction-corner';
-    factionEl.style.background = primary.side === 'player' ? b.playerColor : b.enemyColor;
-
-    const pSquadCount = state.squads.filter((s) => s.side === 'player').length;
-    const maxGrp = Math.max(...Object.keys(b.groupLabels).map(Number));
-
-    if (selected.length === 0) {
-      nameEl.textContent = `${b.playerCommander} · Command Ready`;
-      metaEl.textContent = `Click a squad, drag a box, or press 1–${maxGrp} to select a wing`;
-      barsEl.classList.remove('hidden');
-      multiEl.classList.add('hidden');
-      el('bar-hp').style.width = '100%';
-      el('val-hp').textContent = `${pSquadCount} squads`;
-      el('bar-morale').style.width = `${Math.round(state.momentumShare)}%`;
-      el('val-morale').textContent = `${Math.round(state.momentumShare)}% Mom.`;
-      el('bar-stamina').style.width = `${Math.round((state.beats.filter((x) => x.unlocked).length / state.beats.length) * 100)}%`;
-      el('val-stamina').textContent = `${state.beats.filter((x) => x.unlocked).length}/${state.beats.length} Beats`;
-    } else if (selected.length === 1) {
-      const sq = selected[0];
-      nameEl.textContent = sq.def.name;
-      const flags: string[] = [];
-      if (sq.routing) flags.push('Routing');
-      else if (sq.surrounded) flags.push('SURROUNDED');
-      else if (sq.rearHit) flags.push('Rear Hit');
-      else if (sq.flanked) flags.push('Flanked');
-      else if (sq.order === 'yield') flags.push('Yielding');
-      else if (sq.braced) flags.push('Braced');
-      else if (sq.engaged) flags.push('In Melee');
-      else flags.push(sq.formation.toUpperCase());
-      if (sq.inMud && (sq.stats.isMounted || sq.stats.armor >= 7)) flags.push('Bogged in Mud');
-      if (sq.stakesPlanted) flags.push('▲ Stakes Set');
-      if (sq.stats.ammo > 0) flags.push(`Ammo ${sq.ammo}/${sq.stats.ammo}`);
-      if (sq.inCommanderAura) flags.push('★ Inspired');
-      metaEl.textContent = `${flags.join(' · ')} — ${sq.def.roleDesc}`;
-
-      barsEl.classList.remove('hidden');
-      multiEl.classList.add('hidden');
-      const hpPct = Math.round((sq.aliveCount / Math.max(1, sq.initialCount)) * 100);
-      const mPct = Math.round((sq.morale / sq.stats.moraleMax) * 100);
-      const sPct = Math.round(sq.stamina);
-      el('bar-hp').style.width = `${hpPct}%`;
-      el('val-hp').textContent = `${sq.aliveCount}/${sq.initialCount}`;
-      el('bar-morale').style.width = `${mPct}%`;
-      el('val-morale').textContent = getMoraleLabel(sq.morale, sq.stats.moraleMax, sq.routing);
-      el('bar-stamina').style.width = `${sPct}%`;
-      el('val-stamina').textContent = getStaminaLabel(sq.stamina);
-    } else {
-      const totAlive = selected.reduce((a, s) => a + s.aliveCount, 0);
-      const totInit = selected.reduce((a, s) => a + s.initialCount, 0);
-      nameEl.textContent = `${selected.length} Squads Selected`;
-      metaEl.textContent = `${totAlive}/${totInit} men · Right-drag on the field to draw a formation line`;
-      barsEl.classList.add('hidden');
-      multiEl.classList.remove('hidden');
-      const sig = selected.map((s) => `${s.id}:${s.aliveCount}`).join('|');
-      if (multiEl.dataset.sig !== sig) {
-        multiEl.dataset.sig = sig;
-        multiEl.innerHTML = '';
-        for (const sq of selected) {
-          const card = document.createElement('button');
-          card.className = 'mini-unit-card';
-          const pSrc = assets.portraits[sq.def.portraitKey] ?? `./assets/portraits/${sq.def.portraitKey}.webp`;
-          card.innerHTML = `<img src="${pSrc}" alt="" /><span>${sq.def.shortName} ${sq.aliveCount}</span>`;
-          card.addEventListener('click', () => this.cb.onSelectSquad(sq.id));
-          multiEl.appendChild(card);
-        }
-      }
+    if (selected.length === 0 || cardArmed || state.outcome) {
+      strip.classList.add('hidden');
+      return;
     }
 
-    // Order buttons enabled/active states
-    document.querySelectorAll<HTMLButtonElement>('[data-order]').forEach((btn) => {
-      btn.disabled = !isPlayerSel;
-      const ord = btn.dataset.order;
-      btn.classList.toggle('active', isPlayerSel && selected.some((s) => s.order === ord));
-    });
-    document.querySelectorAll<HTMLButtonElement>('[data-fmt]').forEach((btn) => {
-      btn.disabled = !isPlayerSel;
-      const fmt = btn.dataset.fmt;
-      btn.classList.toggle('active', isPlayerSel && selected.every((s) => s.formation === fmt));
-    });
+    strip.classList.remove('hidden');
+    const sq = selected[0];
+    const isPlayerSel = selected.every((s) => s.side === 'player');
+    const icon = getUniversalRoleIcon(sq.def.archetype);
 
-    // Contextual Plant Stakes (F) button — visible on stake-bearing battles!
-    const battleHasStakes = state.squads.some((s) => s.side === 'player' && s.hasStakes);
-    const stakesBtn = el<HTMLButtonElement>('btn-stakes');
-    stakesBtn.classList.toggle('hidden', !battleHasStakes);
-    const selCanPlant = isPlayerSel && selected.some((s) => s.hasStakes && !s.routing);
-    const allPlanted = selCanPlant && selected.filter((s) => s.hasStakes).every((s) => s.stakesPlanted);
-    stakesBtn.disabled = !selCanPlant;
-    stakesBtn.classList.toggle('planted', allPlanted);
-    el('stakes-lbl').textContent = allPlanted ? 'Replant' : 'Stakes';
+    el('unit-name').textContent = selected.length === 1 ? `${icon} ${sq.def.name}` : `${selected.length} Squads Selected`;
 
-    // Commander's Rally Horn works anytime commander is alive
-    const cmdAlive = state.squads.some(
-      (s) => s.side === 'player' && s.def.archetype === 'commander' && s.aliveCount > 0 && !s.routing && !s.exited,
-    );
-    const rallyBtn = el<HTMLButtonElement>('btn-rally');
-    const ready = cmdAlive && state.rallyCooldown <= 0 && !state.outcome;
-    rallyBtn.disabled = !ready;
-    rallyBtn.classList.toggle('ready', ready);
-    el('rally-lbl').textContent = state.rallyCooldown > 0 ? `${Math.ceil(state.rallyCooldown)}s` : 'Rally';
+    const pills: Array<{ text: string; cls: string }> = [
+      { text: `${sq.aliveCount}/${sq.initialCount}`, cls: '' },
+      { text: getMoraleLabel(sq.morale, sq.stats.moraleMax, sq.routing), cls: sq.routing ? 'danger' : '' },
+      { text: getStaminaLabel(sq.stamina), cls: sq.stamina < 30 ? 'warn' : '' },
+    ];
+    if (sq.braced) pills.push({ text: '🛡 Holding (-25%)', cls: 'good' });
+    if (sq.rearHit) pills.push({ text: 'Rear Hit!', cls: 'danger' });
+    else if (sq.flanked) pills.push({ text: 'Flanked!', cls: 'warn' });
+    el('unit-badges').innerHTML = pills.map((p) => `<span class="u-badge ${p.cls}">${p.text}</span>`).join('');
+    el('unit-meta').textContent = isPlayerSel
+      ? 'Tap anywhere on the map to flank/move, or tap an enemy to focus-attack!'
+      : sq.def.roleDesc;
+
+    document.querySelectorAll<HTMLButtonElement>('[data-stance]').forEach((btn) => {
+      btn.disabled = !isPlayerSel;
+      const st = btn.dataset.stance;
+      const active =
+        isPlayerSel &&
+        (st === 'hold'
+          ? selected.every((s) => s.order === 'hold')
+          : selected.some((s) => s.order === 'yield'));
+      btn.classList.toggle('active', active);
+    });
   }
 
   private openDebrief(state: SimState): void {
@@ -636,19 +687,58 @@ export class GameHUD {
     const b = state.battle;
     this.debriefShown = true;
 
+    const med = getMedalMeta(out.medal);
     el('debrief-eyebrow').textContent = `${out.winner === 'player' ? 'VICTORY' : 'DEFEAT'} · ORDER #${b.orderNumber} · ${b.name.toUpperCase()} ${b.year}`;
     el('debrief-title').textContent = out.title;
     el('debrief-sub').textContent = out.subtitle;
     el('debrief-echo').textContent = `${out.echoPct}%`;
+    el('debrief-medal-ico').textContent = med.icon;
+    el('debrief-medal-tier').textContent = med.short;
+    el('debrief-score').textContent = `${out.score} / 1000`;
+    el('debrief-medal-badge').className = `medal-badge ${med.cls}`;
+    el('debrief-next-goal').textContent = out.nextGoalText;
+    el('debrief-countdown').textContent = `Next Daily Order in ${formatTimeUntilNextDaily()}`;
 
-    const pLostPct = Math.round(((out.playerTotal - out.playerAlive) / Math.max(1, out.playerTotal)) * 100);
+    const pSurvPct = Math.round((out.playerAlive / Math.max(1, out.playerTotal)) * 100);
     const eLostPct = Math.round(((out.enemyTotal - out.enemyAlive) / Math.max(1, out.enemyTotal)) * 100);
     el('debrief-stats').innerHTML = `
-      <div class="d-stat"><div class="k">${out.heldTimer ? 'Pass Held' : 'Battle Time'}</div><div class="v">${formatClock(out.time)}</div></div>
-      <div class="d-stat"><div class="k">Historical Beats</div><div class="v">${out.beatsHit} / ${out.beatsTotal} ★</div></div>
-      <div class="d-stat"><div class="k">${b.playerFaction} Losses</div><div class="v">${pLostPct}%</div></div>
-      <div class="d-stat"><div class="k">${b.enemyFaction} Losses</div><div class="v">${eLostPct}%</div></div>
+      <div class="d-stat"><div class="k">Battle Time</div><div class="v">${formatClock(out.time)}</div></div>
+      <div class="d-stat"><div class="k">Waves Cleared</div><div class="v">${out.winner === 'player' ? state.waveTotal : state.waveIndex} / ${state.waveTotal}</div></div>
+      <div class="d-stat"><div class="k">${b.playerFaction} Survived</div><div class="v">${pSurvPct}%</div></div>
+      <div class="d-stat"><div class="k">${b.enemyFaction} Defeated</div><div class="v">${eLostPct}%</div></div>
     `;
+
+    const mvpEl = el('debrief-mvp');
+    if (out.mvp) {
+      mvpEl.classList.remove('hidden');
+      mvpEl.innerHTML = `
+        <img src="./assets/portraits/${out.mvp.portraitKey}.webp" alt="${out.mvp.name}" />
+        <div>
+          <div class="mvp-eyebrow">🏆 Squad of the Battle (MVP)</div>
+          <div class="mvp-name">${out.mvp.name} <span style="font-family:Inter,sans-serif;font-size:11px;font-weight:700;color:#6e4e20">(${out.mvp.aliveCount}/${out.mvp.initialCount} survived)</span></div>
+          <div class="mvp-cite">${out.mvp.citation}</div>
+        </div>
+      `;
+    } else {
+      mvpEl.classList.add('hidden');
+    }
+
+    const chronList = el('debrief-chronicle-list');
+    const entries = out.chronicle ?? [];
+    chronList.innerHTML =
+      entries.length > 0
+        ? entries
+            .map(
+              (c) => `
+          <div class="chron-row">
+            <span class="chron-time">${formatClock(c.time)}</span>
+            <span class="chron-ico">${c.icon}</span>
+            <span>${c.text}</span>
+          </div>
+        `,
+            )
+            .join('')
+        : '<div class="chron-row"><span>A sharp tactical clash — replay to earn a higher medal!</span></div>';
 
     el('debrief-beats-list').innerHTML = state.beats
       .map(
@@ -664,35 +754,49 @@ export class GameHUD {
       )
       .join('');
 
-    // Wire Copy Share Result
+    let isOfficial = false;
+    let streakNow = loadProgress().streak;
+    if (b.id === 'cannae_tutorial') {
+      markTutorialSeen();
+    } else {
+      const res = recordBattleResult(b.id, out);
+      isOfficial = res.isFirstOfficialDaily;
+      streakNow = res.progress.streak;
+    }
+    el('debrief-official').classList.toggle('hidden', !isOfficial);
+    this.refreshStreakPill();
+
+    const makeBar = (pct: number, fillEmoji: string) => {
+      const filled = Math.max(0, Math.min(5, Math.round(pct / 20)));
+      return fillEmoji.repeat(filled) + '⬜'.repeat(5 - filled);
+    };
     const shareBtn = el('btn-copy-share');
-    shareBtn.textContent = 'Copy Share Result';
+    shareBtn.textContent = '📋 Copy Share Card';
     shareBtn.onclick = () => {
-      const stars = state.beats.map((br) => (br.unlocked ? '⭐' : '☆')).join('');
-      const icon = out.winner === 'player' ? '🏆' : '⚔️';
+      const stars = '⭐'.repeat(state.liveStars) + '☆'.repeat(Math.max(0, 3 - state.liveStars));
+      const streakLine = streakNow > 0 ? `🔥 ${streakNow}-Day Streak · ` : '';
+      const modTags: string[] = [];
+      if (out.flipped) modTags.push(`⚔️ FLIPPED (${b.playerFaction.toUpperCase()})`);
+      if (out.fogOfWar) modTags.push('🌫 FOG');
+      if (out.noPause) modTags.push('⏱ IRONMAN');
       const txt = [
-        `THE DAILY ORDER #${b.orderNumber} — ${b.name} (${b.year})`,
-        `${icon} ${out.title} · ⏱ ${formatClock(out.time)}`,
-        `Historical Echo: ${out.echoPct}%  ${stars}`,
-        `${b.playerFaction} losses ${pLostPct}% · ${b.enemyFaction} losses ${eLostPct}%`,
-        `https://thedailyorder.io`,
+        `⚔️ THE DAILY ORDER #${b.orderNumber} — ${b.name.toUpperCase()} (${b.year})${modTags.length ? ' · ' + modTags.join(' ') : ''}`,
+        `${med.icon} ${med.label.toUpperCase()} · ${out.score}/1000 · ${stars} · ⏱ ${formatClock(out.time)}`,
+        `🛡️ ${makeBar(pSurvPct, '🟦')} ${pSurvPct}% Survived · ⚔️ ${makeBar(eLostPct, '🟥')} ${eLostPct}% Routed`,
+        ...(out.mvp ? [`🏆 MVP: ${out.mvp.name} (${out.mvp.kills} kills)`] : []),
+        `${streakLine}https://thedailyorder.io`,
       ].join('\n');
       navigator.clipboard?.writeText(txt).then(
         () => {
-          shareBtn.textContent = '✓ Copied to Clipboard!';
-          setTimeout(() => (shareBtn.textContent = 'Copy Share Result'), 2200);
+          shareBtn.textContent = '✓ Copied Share Card!';
+          setTimeout(() => (shareBtn.textContent = '📋 Copy Share Card'), 2200);
         },
         () => {
-          window.prompt('Copy your battle result:', txt);
+          window.prompt('Copy your battle card:', txt);
         },
       );
     };
 
-    // Persist streak & per-battle record
-    recordBattleResult(b.id, out);
-    this.refreshStreakPill();
-
-    // Auto-start replay playback gently from beginning
     this.replayProgress = 0;
     this.replayPlaying = true;
     this.replayLastTs = performance.now();

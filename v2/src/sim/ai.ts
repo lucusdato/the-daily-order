@@ -26,11 +26,22 @@ function getSquad(state: SimState, id: string): SquadState | undefined {
 }
 
 function isGone(sq: SquadState | undefined): boolean {
-  return !sq || sq.routing || sq.exited || sq.aliveCount <= 3;
+  return !sq || sq.routing || sq.exited || sq.aliveCount <= Math.max(2, Math.floor(sq.initialCount * 0.25));
 }
 
 export function updateEnemyAI(state: SimState, _dt: number): void {
+  if (state.waveMode) {
+    updateWaveEnemyAI(state);
+    return;
+  }
+  if (state.battle.id.endsWith('_flip')) {
+    updateFlippedAI(state);
+    return;
+  }
   switch (state.battle.id) {
+    case 'cannae_tutorial':
+      updateTutorialAI(state);
+      break;
     case 'agincourt':
       updateFrenchAI(state);
       break;
@@ -40,6 +51,271 @@ export function updateEnemyAI(state: SimState, _dt: number): void {
     default:
       updateRomanAI(state);
       break;
+  }
+}
+
+/** Crisp, readable Wave-Mode Enemy AI matching the red battlefield intent arrows */
+function updateWaveEnemyAI(state: SimState): void {
+  const playerCmd = state.squads.find(
+    (s) => s.side === 'player' && s.def.archetype === 'commander' && s.aliveCount > 0 && !s.exited,
+  );
+
+  for (const sq of state.squads) {
+    if (sq.side !== 'enemy' || sq.aliveCount <= 0 || sq.routing || sq.exited) continue;
+    const role = sq.def.aiRole ?? 'wave_center';
+
+    // Thermopylae Anopaea Goat Path flankers follow mountain path before diving onto player's rear!
+    if (role === 'goat_path' && state.battle.goatPath && state.battle.goatPath.length > 0) {
+      if (sq.x < 945 && sq.y > 535) {
+        // Advance along next waypoint ahead on the goat path
+        let targetPt = ANOPAEA_PATH[ANOPAEA_PATH.length - 1];
+        for (const pt of ANOPAEA_PATH) {
+          if (pt[0] > sq.x + 35) {
+            targetPt = pt;
+            break;
+          }
+        }
+        const nearBlocker = nearestPlayerSquad(state, sq);
+        if (nearBlocker && Math.hypot(nearBlocker.x - sq.x, nearBlocker.y - sq.y) < 120) {
+          sq.order = 'attack';
+          sq.targetSquadId = nearBlocker.id;
+        } else {
+          sq.order = 'attackMove';
+          sq.targetSquadId = null;
+          sq.targetX = targetPt[0];
+          sq.targetY = targetPt[1];
+          sq.targetFacing = Math.atan2(targetPt[1] - sq.y, targetPt[0] - sq.x);
+        }
+        continue;
+      }
+    }
+
+    const near = nearestPlayerSquad(state, sq) ?? playerCmd ?? null;
+    if (!near) continue;
+    const dist = Math.hypot(near.x - sq.x, near.y - sq.y);
+
+    // Ranged wave enemies walk into firing range and volley
+    if (role === 'wave_ranged' && sq.stats.range > 0 && sq.ammo > 0) {
+      if (dist <= sq.stats.range * 0.88 && dist > 85) {
+        sq.order = 'hold';
+        sq.targetSquadId = near.id;
+        sq.targetX = sq.x;
+        sq.targetY = sq.y;
+        sq.targetFacing = Math.atan2(near.y - sq.y, near.x - sq.x);
+      } else if (dist <= 85) {
+        sq.order = 'attack';
+        sq.targetSquadId = near.id;
+      } else {
+        const ang = Math.atan2(near.y - sq.y, near.x - sq.x);
+        const stopDist = sq.stats.range * 0.78;
+        const pt = clampWalkable(state.battle, near.x - Math.cos(ang) * stopDist, near.y - Math.sin(ang) * stopDist, 28);
+        sq.order = 'move';
+        sq.targetSquadId = near.id;
+        sq.targetX = pt.x;
+        sq.targetY = pt.y;
+        sq.targetFacing = ang;
+      }
+      continue;
+    }
+
+    // Flanking cavalry prioritize ranged squads or exposed wings
+    if (role === 'wave_flank_l' || role === 'wave_flank_r') {
+      const rangedTarget = nearestPlayerSquad(state, sq, (p) => p.stats.range > 0);
+      const chosen = rangedTarget && Math.hypot(rangedTarget.x - sq.x, rangedTarget.y - sq.y) < 390 ? rangedTarget : near;
+      sq.order = 'attack';
+      sq.targetSquadId = chosen.id;
+      continue;
+    }
+
+    // Standard center infantry & wave boss push aggressively toward nearest player line / Commander
+    sq.order = 'attack';
+    sq.targetSquadId = near.id;
+  }
+}
+
+/** Authentic AI for Hannibal (Carthage), Henry V (England), and Leonidas (Greeks) when player plays Flip Sides! */
+function updateFlippedAI(state: SimState): void {
+  const t = state.time;
+  const baseId = state.battle.id.replace(/_flip$/, '');
+
+  // Agincourt flipped: AI England plants stakes automatically at t >= 5s!
+  if (baseId === 'agincourt' && !state.flags.aiStakesPlanted && t >= 4.5) {
+    state.flags.aiStakesPlanted = 1;
+    for (const sq of state.squads) {
+      if (sq.side === 'enemy' && sq.hasStakes && sq.aliveCount > 0 && !sq.routing) {
+        const fwdX = Math.cos(sq.facing);
+        const fwdY = Math.sin(sq.facing);
+        state.stakes.push({
+          id: `stake_ai_${sq.id}`,
+          squadId: sq.id,
+          side: 'enemy',
+          x: sq.x + fwdX * 26,
+          y: sq.y + fwdY * 26,
+          facing: sq.facing,
+          width: Math.max(82, sq.lineWidth * 0.95),
+          chargesLeft: 14,
+        });
+        sq.stakesPlanted = true;
+      }
+    }
+    state.logs.push({
+      time: t,
+      text: '⚠ English longbowmen hammer sharpened oak stakes into the mud ahead of their line!',
+      kind: 'warn',
+    });
+  }
+
+  for (const sq of state.squads) {
+    if (sq.side !== 'enemy' || sq.aliveCount <= 0 || sq.routing || sq.exited) continue;
+    const id = sq.id;
+
+    if (baseId === 'cannae') {
+      // Hannibal AI: Heavy Cav attacks river wing; Gauls yield when pushed; Africans pinch flanks once Rome pushes south!
+      if (id === 'c_hcav') {
+        const target =
+          getSquad(state, 'r_cav') && !isGone(getSquad(state, 'r_cav'))
+            ? getSquad(state, 'r_cav')!
+            : nearestPlayerSquad(state, sq);
+        if (target) {
+          sq.order = 'attack';
+          sq.targetSquadId = target.id;
+        }
+      } else if (id === 'c_ncav') {
+        const target = getSquad(state, 'r_acav') && !isGone(getSquad(state, 'r_acav'))
+          ? getSquad(state, 'r_acav')!
+          : nearestPlayerSquad(state, sq);
+        if (target) {
+          sq.order = 'attack';
+          sq.targetSquadId = target.id;
+        }
+      } else if (id === 'c_g1' || id === 'c_g2' || id === 'c_g3') {
+        if (sq.engaged && sq.y < 660) {
+          sq.order = 'yield';
+          sq.targetX = sq.x;
+          sq.targetY = Math.min(720, sq.y + 90);
+          sq.targetFacing = -Math.PI / 2;
+        } else {
+          sq.order = 'hold';
+        }
+      } else if (id === 'c_afr_l' || id === 'c_afr_r') {
+        const deepRome = nearestPlayerSquad(state, sq, (p) => p.y > 500 && p.def.archetype === 'heavy_inf');
+        if (deepRome || t > 24) {
+          const target = deepRome ?? nearestPlayerSquad(state, sq);
+          if (target) {
+            sq.order = 'attack';
+            sq.targetSquadId = target.id;
+          }
+        } else {
+          sq.order = 'hold';
+        }
+      } else if (id === 'c_hannibal') {
+        const g2 = getSquad(state, 'c_g2');
+        sq.order = 'move';
+        sq.targetX = g2 && g2.aliveCount > 0 ? g2.x : 650;
+        sq.targetY = Math.min(820, (g2 && g2.aliveCount > 0 ? g2.y : 650) + 90);
+        sq.targetFacing = -Math.PI / 2;
+      } else if (id === 'c_skirm') {
+        sq.order = 'kite';
+      }
+      continue;
+    }
+
+    if (baseId === 'agincourt') {
+      // Henry V AI: Hold the narrow funnel behind stakes, fire arrows, and counter-attack when France gets close!
+      const near = nearestPlayerSquad(state, sq);
+      if (sq.def.archetype === 'archer') {
+        if (near && (sq.ammo <= 0 || Math.hypot(near.x - sq.x, near.y - sq.y) < 95)) {
+          sq.order = 'attack';
+          sq.targetSquadId = near.id;
+        } else {
+          sq.order = 'hold';
+          if (near) sq.targetFacing = Math.atan2(near.y - sq.y, near.x - sq.x);
+        }
+      } else if (id === 'e_henry') {
+        sq.order = 'hold';
+        sq.targetX = 600;
+        sq.targetY = 775;
+        sq.targetFacing = -Math.PI / 2;
+      } else if (near && Math.hypot(near.x - sq.x, near.y - sq.y) < 155) {
+        sq.order = 'attack';
+        sq.targetSquadId = near.id;
+      } else {
+        sq.order = 'hold';
+      }
+      continue;
+    }
+
+    // Thermopylae Flipped — Leonidas AI: Spartans hold Middle Gate, Allies reinforce, Phocians guard Goat Path!
+    if (id === 'g_phocians') {
+      const pathFoe = nearestPlayerSquad(state, sq, (p) => p.y > 520);
+      if (pathFoe && Math.hypot(pathFoe.x - sq.x, pathFoe.y - sq.y) < 165) {
+        sq.order = 'attack';
+        sq.targetSquadId = pathFoe.id;
+      } else {
+        sq.order = 'hold';
+      }
+    } else if (id === 'g_spartan_1' || id === 'g_spartan_2') {
+      sq.order = 'hold';
+      sq.targetFacing = Math.PI;
+    } else if (id === 'g_thespians' || id === 'g_allies_1' || id === 'g_allies_2') {
+      const spartanHurt = isGone(getSquad(state, 'g_spartan_1')) || isGone(getSquad(state, 'g_spartan_2'));
+      const near = nearestPlayerSquad(state, sq);
+      if (spartanHurt && near) {
+        sq.order = 'attack';
+        sq.targetSquadId = near.id;
+      } else if (near && Math.hypot(near.x - sq.x, near.y - sq.y) < 135) {
+        sq.order = 'attack';
+        sq.targetSquadId = near.id;
+      } else {
+        sq.order = 'hold';
+      }
+    } else {
+      sq.order = 'hold';
+    }
+  }
+}
+
+function updateTutorialAI(state: SimState): void {
+  const t = state.time;
+  for (const sq of state.squads) {
+    if (sq.side !== 'enemy' || sq.aliveCount <= 0 || sq.routing || sq.exited) continue;
+    const role = sq.def.aiRole;
+    if (role === 'tut_cav') {
+      const target = getSquad(state, 't_hcav') ?? nearestPlayerSquad(state, sq);
+      if (target && Math.hypot(target.x - sq.x, target.y - sq.y) < 220) {
+        sq.order = 'attack';
+        sq.targetSquadId = target.id;
+      } else {
+        sq.order = 'hold';
+      }
+    } else if (role === 'tut_legion') {
+      if (t < 6.5) {
+        sq.order = 'hold';
+        continue;
+      }
+      const target =
+        getSquad(state, 't_gauls') && !isGone(getSquad(state, 't_gauls'))
+          ? getSquad(state, 't_gauls')!
+          : nearestPlayerSquad(state, sq);
+      if (target) {
+        sq.order = 'attack';
+        sq.targetSquadId = target.id;
+      }
+    } else if (role === 'tut_cmd') {
+      const leg = getSquad(state, 't_rleg');
+      if (leg && !leg.routing && leg.aliveCount > 0) {
+        sq.order = 'move';
+        sq.targetX = leg.x;
+        sq.targetY = Math.max(175, leg.y - 95);
+        sq.targetFacing = Math.PI / 2;
+      } else {
+        const target = nearestPlayerSquad(state, sq);
+        if (target) {
+          sq.order = 'attack';
+          sq.targetSquadId = target.id;
+        }
+      }
+    }
   }
 }
 

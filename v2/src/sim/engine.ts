@@ -1,11 +1,20 @@
 import type {
   BattleDef,
+  BattleModifiers,
+  BattleMVP,
+  DoctrineId,
+  FieldOrderId,
+  FieldOrderState,
   Formation,
+  MedalTier,
   Projectile,
   ReplayFrame,
   SimState,
   SoldierState,
+  SquadDef,
   SquadState,
+  UnitStats,
+  WarbandCardId,
 } from './types.ts';
 import {
   angleDiff,
@@ -20,9 +29,141 @@ import {
 import { computeFormationSlots, defaultLineWidth } from './formation.ts';
 import { updateEnemyAI } from './ai.ts';
 import { computeEchoPct, evaluateBeats } from './beats.ts';
+import { getWaveConfigForBattle } from '../battles/waves.ts';
+import { loadDoctrine } from '../battles/warband.ts';
 
 export const FIXED_DT = 1 / 30;
 let nextProjectileId = 1;
+let nextBarkId = 1;
+let nextEffectId = 1;
+let nextDynamicSoldierId = 10000;
+let nextDeployedSquadSeq = 1;
+
+function buildFieldOrders(battle: BattleDef): FieldOrderState[] {
+  const baseId = battle.id.replace(/_flip$/, '');
+  const isFlip = battle.id.endsWith('_flip');
+
+  const sigOrder: FieldOrderState =
+    baseId === 'agincourt' || (baseId === 'thermopylae' && isFlip)
+      ? {
+          id: 'signature',
+          name: baseId === 'agincourt' ? 'Loose Volley' : 'Darken the Sun',
+          shortName: 'Volley',
+          icon: '🏹',
+          desc: 'Tap a spot on the field — all living ranged troops loose a synchronized arrow volley there.',
+          charges: 2,
+          maxCharges: 2,
+          cooldown: 0,
+          maxCooldown: 16,
+          needsTarget: true,
+          radius: 135,
+        }
+      : baseId === 'thermopylae'
+        ? {
+            id: 'signature',
+            name: 'Phalanx Push',
+            shortName: 'Shield Push',
+            icon: '🛡',
+            desc: 'Greek Othismos — hoplites lock bronze shields (-55% frontal dmg for 5.5s) and shove Persians back!',
+            charges: 2,
+            maxCharges: 2,
+            cooldown: 0,
+            maxCooldown: 18,
+            needsTarget: false,
+            radius: 160,
+          }
+        : {
+            id: 'signature',
+            name: 'Spring the Trap',
+            shortName: 'Flank Signal',
+            icon: '⚑',
+            desc: 'Tap a flank zone — friendly troops inside surge with +25% speed & +35% flank damage for 5.5s.',
+            charges: 2,
+            maxCharges: 2,
+            cooldown: 0,
+            maxCooldown: 16,
+            needsTarget: true,
+            radius: 175,
+          };
+
+  return [
+    {
+      id: 'charge',
+      name: 'Sound the Charge',
+      shortName: 'Charge',
+      icon: '📯',
+      desc: 'Bugle call on your selected wing — +26% speed & +40% impact for 5s.',
+      charges: 2,
+      maxCharges: 2,
+      cooldown: 0,
+      maxCooldown: 14,
+      needsTarget: false,
+      radius: 130,
+    },
+    sigOrder,
+    {
+      id: 'rally',
+      name: battle.rallyName,
+      shortName: 'Rally',
+      icon: '👑',
+      desc: `${battle.playerCommander} steadies nearby troops, restoring morale & stamina.`,
+      charges: 2,
+      maxCharges: 2,
+      cooldown: 0,
+      maxCooldown: 22,
+      needsTarget: false,
+      radius: 320,
+    },
+  ];
+}
+
+export const DEFAULT_MODIFIERS: BattleModifiers = {
+  flipped: false,
+  noPause: false,
+  fogOfWar: false,
+};
+
+/** Single source of truth for Fog of War visibility (used by renderer, minimap, and mouse picking) */
+export function isSquadVisible(state: SimState, sq: SquadState): boolean {
+  if (!state.modifiers.fogOfWar || sq.side === 'player') return true;
+  if (sq.engaged) return true;
+  for (const p of state.squads) {
+    if (p.side !== 'player' || p.aliveCount <= 0 || p.exited) continue;
+    const visionR = p.def.archetype === 'commander' ? 390 : p.stats.isMounted ? 350 : 300;
+    if (Math.hypot(p.x - sq.x, p.y - sq.y) <= visionR) return true;
+  }
+  return false;
+}
+
+export function pushBark(state: SimState, sq: SquadState, text: string, ttl = 2.1): void {
+  const lastTs = state.flags[`bark_${sq.id}`] ?? -99;
+  if (state.time - lastTs < 3.6) return;
+  if (state.barks.length >= 3) state.barks.shift();
+  state.flags[`bark_${sq.id}`] = state.time;
+  state.barks.push({
+    id: nextBarkId++,
+    squadId: sq.id,
+    side: sq.side,
+    text,
+    age: 0,
+    maxLife: ttl,
+  });
+}
+
+function recordChronicle(state: SimState, icon: string, text: string): void {
+  if (state.chronicle.length >= 16) return;
+  state.chronicle.push({ time: state.time, icon, text });
+}
+
+function pickAttackBark(battle: BattleDef, sq: SquadState): string {
+  const f = battle.playerFaction.toLowerCase();
+  if (sq.stats.isMounted) return f.includes('france') ? 'Montjoie! Charge!' : 'Ride them down!';
+  if (f.includes('greek')) return 'Molon Labe!';
+  if (f.includes('england')) return 'For King Henry!';
+  if (f.includes('rome')) return 'Advance the Eagles!';
+  if (f.includes('persia')) return 'For the Great King!';
+  return 'For Carthage!';
+}
 
 /** Simple deterministic pseudo-random generator for reproducible micro-variation */
 function seededRand(seed: number): number {
@@ -30,16 +171,31 @@ function seededRand(seed: number): number {
   return x - Math.floor(x);
 }
 
-export function createSimState(battle: BattleDef): SimState {
-  let nextSoldierId = 1;
+function applyDoctrineToStats(archetype: SquadDef['archetype'], stats: UnitStats, side: 'player' | 'enemy', doctrineId: DoctrineId): UnitStats {
+  if (side !== 'player') return stats;
+  const out = { ...stats };
+  if (doctrineId === 'iron_wall' && (archetype === 'heavy_inf' || archetype === 'light_inf' || archetype === 'phalanx' || archetype === 'commander')) {
+    out.maxHp = Math.round(out.maxHp * 1.18);
+  } else if (doctrineId === 'flank_master' && (archetype === 'heavy_cav' || archetype === 'light_cav')) {
+    out.speed = Math.round(out.speed * 1.18);
+    out.chargeBonus = Math.round(out.chargeBonus * 1.25);
+  } else if (doctrineId === 'eagle_eye' && (archetype === 'archer' || archetype === 'skirmisher')) {
+    out.missileDamage = Math.round(out.missileDamage * 1.18 * 10) / 10;
+    out.range = Math.round(out.range * 1.15);
+  }
+  return out;
+}
 
-  const squads: SquadState[] = battle.squads.map((def) => {
-    const stats = resolveStats(def.archetype, def.statsOverride);
-    const lw = defaultLineWidth(def.count, def.formation, stats, def.widthScale ?? 1);
-    const slots = computeFormationSlots(def.count, def.x, def.y, def.facing, def.formation, stats, lw);
+function buildSquadStateFromDef(battle: BattleDef, def: SquadDef, doctrineId: DoctrineId): SquadState {
+  const baseStats = resolveStats(def.archetype, def.statsOverride);
+  const stats = applyDoctrineToStats(def.archetype, baseStats, def.side, doctrineId);
+  const lw = defaultLineWidth(def.count, def.formation, stats, def.widthScale ?? 1);
+  const slots = computeFormationSlots(def.count, def.x, def.y, def.facing, def.formation, stats, lw);
 
-    const soldiers: SoldierState[] = slots.map((pt, i) => ({
-      id: nextSoldierId++,
+  const soldiers: SoldierState[] = slots.map((pt, i) => {
+    const sid = nextDynamicSoldierId++;
+    return {
+      id: sid,
       squadId: def.id,
       x: pt.x,
       y: pt.y,
@@ -51,62 +207,99 @@ export function createSimState(battle: BattleDef): SimState {
       deathTime: 0,
       facing: def.facing,
       slotIndex: i,
-      attackCd: seededRand(nextSoldierId) * 0.9,
+      attackCd: seededRand(sid) * 0.7,
       lungeTimer: 0,
       hitFlash: 0,
-      stridePhase: seededRand(nextSoldierId * 3.1) * Math.PI * 2,
+      recoilX: 0,
+      recoilY: 0,
+      stridePhase: seededRand(sid * 3.1) * Math.PI * 2,
       targetSoldierId: null,
-    }));
-
-    return {
-      id: def.id,
-      def,
-      stats,
-      side: def.side,
-      x: def.x,
-      y: def.y,
-      facing: def.facing,
-      targetX: def.x,
-      targetY: def.y,
-      targetFacing: def.facing,
-      formation: def.formation,
-      lineWidth: lw,
-      order: def.archetype === 'skirmisher' ? 'kite' : 'hold',
-      targetSquadId: null,
-      morale: stats.moraleMax,
-      stamina: 100,
-      ammo: stats.ammo,
-      routing: false,
-      shattered: false,
-      exited: false,
-      engaged: false,
-      engagedIds: [],
-      flanked: false,
-      rearHit: false,
-      surrounded: false,
-      inMud: isInMud(battle, def.x, def.y),
-      hasStakes: Boolean(stats.canPlantStakes),
-      stakesPlanted: false,
-      charging: false,
-      chargeTimer: 0,
-      braced: false,
-      inCommanderAura: false,
-      controlGroup: def.side === 'player' ? (def.defaultGroup ?? null) : null,
-      aliveCount: def.count,
-      initialCount: def.count,
-      kills: 0,
-      yieldTimer: 0,
-      engagedTimer: 0,
-      soldiers,
-      reloadTimer: 1.0 + seededRand(def.x + def.y) * 1.0,
-      rallyBoostTimer: 0,
-      startX: def.x,
-      startY: def.y,
     };
   });
 
+  return {
+    id: def.id,
+    def,
+    stats,
+    side: def.side,
+    x: def.x,
+    y: def.y,
+    facing: def.facing,
+    targetX: def.x,
+    targetY: def.y,
+    targetFacing: def.facing,
+    formation: def.formation,
+    lineWidth: lw,
+    order: def.archetype === 'skirmisher' ? 'kite' : 'hold',
+    targetSquadId: null,
+    morale: stats.moraleMax,
+    stamina: 100,
+    ammo: stats.ammo,
+    routing: false,
+    shattered: false,
+    exited: false,
+    engaged: false,
+    engagedIds: [],
+    flanked: false,
+    rearHit: false,
+    surrounded: false,
+    inMud: isInMud(battle, def.x, def.y),
+    hasStakes: Boolean(stats.canPlantStakes),
+    stakesPlanted: false,
+    charging: false,
+    chargeTimer: 0,
+    braced: false,
+    inCommanderAura: false,
+    controlGroup: def.side === 'player' ? (def.defaultGroup ?? null) : null,
+    aliveCount: def.count,
+    initialCount: def.count,
+    kills: 0,
+    flanksLanded: 0,
+    routsCaused: 0,
+    yieldTimer: 0,
+    engagedTimer: 0,
+    soldiers,
+    reloadTimer: 0.7 + seededRand(def.x + def.y) * 0.6,
+    rallyBoostTimer: 0,
+    chargeOrderTimer: 0,
+    shieldWallTimer: 0,
+    startX: def.x,
+    startY: def.y,
+  };
+}
+
+export function createSimState(
+  battle: BattleDef,
+  modifiers: Partial<BattleModifiers> = {},
+  doctrineOverride?: DoctrineId,
+): SimState {
+  nextDeployedSquadSeq = 1;
+  const resolvedMods: BattleModifiers = {
+    flipped: Boolean(modifiers.flipped),
+    noPause: Boolean(modifiers.noPause),
+    fogOfWar: Boolean(modifiers.fogOfWar),
+  };
+
+  const doctrineId = doctrineOverride ?? loadDoctrine();
+  const waveConfig = getWaveConfigForBattle(battle);
+  const startGold = Math.min(
+    waveConfig.maxGold,
+    waveConfig.startingGold + (doctrineId === 'war_chest' ? 2 : 0),
+  );
+
+  // Wave / Clash mode starts with your iconic Commander standing ready on the battlefield!
+  const commanderSquad = buildSquadStateFromDef(battle, waveConfig.commanderSquad, doctrineId);
+  const squads: SquadState[] = [commanderSquad];
+  const totalWaveEnemiesInit = waveConfig.waves.reduce(
+    (sum, w) => sum + w.enemies.reduce((s, e) => s + e.count, 0),
+    0,
+  );
+
   const state: SimState = {
     battle,
+    baseBattleId: battle.id.replace(/_flip$/, ''),
+    modifiers: resolvedMods,
+    scouting: true,
     time: 0,
     paused: true,
     speed: 1,
@@ -115,9 +308,19 @@ export function createSimState(battle: BattleDef): SimState {
     stakes: [],
     projectiles: [],
     particles: [],
+    slashes: [],
+    barks: [],
+    chronicle: [],
+    alerts: [],
+    fieldOrders: buildFieldOrders(battle),
+    fieldEffects: [],
+    liveStars: 0,
+    pendingStarPopup: null,
+    progressPct: 0,
+    heartbeatActive: false,
     logs: [
-      { time: 0, text: battle.openingLogs[0], kind: 'info' },
-      { time: 0, text: battle.openingLogs[1], kind: 'info' },
+      { time: 0, text: `${battle.name} (${battle.year}) — ${waveConfig.goalLine}`, kind: 'info' },
+      { time: 0, text: `Tap a card below & tap the green zone to deploy troops beside ${battle.playerCommander}!`, kind: 'info' },
     ],
     beats: battle.beats.map((def) => ({
       def,
@@ -126,21 +329,307 @@ export function createSimState(battle: BattleDef): SimState {
       progress: 0,
     })),
     momentumBonus: 0,
-    momentumShare: battle.initialMomentumShare ?? 46,
+    momentumShare: 50,
     rallyCooldown: 0,
     rallyMaxCooldown: 28,
     replay: [],
     lastReplayTime: -10,
     outcome: null,
+    pendingDefeatTimer: null,
+    pendingDefeatReason: null,
+    slowMoTimer: 0,
+    slowMoScale: 0.35,
     aiPhase: 0,
     pendingBeatToast: null,
+    cameraShake: 0,
     audioEvents: [],
     orderFeedbacks: [],
     flags: {},
+    waveMode: true,
+    waveConfig,
+    doctrineId,
+    gold: startGold,
+    maxGold: waveConfig.maxGold,
+    goldRate: waveConfig.goldPerSec,
+    maxPlayerSquads: waveConfig.maxPlayerSquads,
+    waveIndex: 0,
+    waveTotal: waveConfig.waves.length,
+    wavePhase: 'deploy',
+    waveTimer: 0,
+    totalWaveEnemiesInit,
+    totalWaveEnemiesDefeated: 0,
+    tacticalSlowMoTimer: 0,
   };
 
   recordReplayFrame(state);
   return state;
+}
+
+export function getLivingPlayerSquadCount(state: SimState): number {
+  let c = 0;
+  for (const sq of state.squads) {
+    if (sq.side === 'player' && sq.aliveCount > 0 && !sq.exited && !sq.routing) {
+      c++;
+    }
+  }
+  return c;
+}
+
+export function isInsideDeployZone(state: SimState, wx: number, wy: number): boolean {
+  const dz = state.waveConfig.deployZone;
+  return wx >= dz.minX - 24 && wx <= dz.maxX + 24 && wy >= dz.minY - 24 && wy <= dz.maxY + 24;
+}
+
+export function clampToDeployZone(state: SimState, wx: number, wy: number): { x: number; y: number } {
+  const dz = state.waveConfig.deployZone;
+  const x = clamp(wx, dz.minX, dz.maxX);
+  const y = clamp(wy, dz.minY, dz.maxY);
+  return clampWalkable(state.battle, x, y, 28);
+}
+
+export function startNextWave(state: SimState): boolean {
+  if (!state.waveMode || state.outcome) return false;
+  if (state.wavePhase === 'fighting') return false;
+  const wave = state.waveConfig.waves[state.waveIndex];
+  if (!wave) return false;
+
+  state.scouting = false;
+  state.paused = false;
+  state.wavePhase = 'fighting';
+  state.waveTimer = 0;
+  state.flags[`waveStart_${state.waveIndex}`] = state.time;
+
+  // Spawn this wave's enemy squads with clean entry puffs!
+  for (const edef of wave.enemies) {
+    const pt = clampWalkable(state.battle, edef.x, edef.y, 28);
+    const sq = buildSquadStateFromDef(
+      state.battle,
+      { ...edef, x: pt.x, y: pt.y },
+      state.doctrineId,
+    );
+    state.squads.push(sq);
+    state.particles.push({
+      x: sq.x,
+      y: sq.y,
+      z: 4,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      size: 24,
+      alpha: 0.72,
+      life: 0,
+      maxLife: 0.75,
+      color: '#ff6c5e',
+      kind: 'ring',
+    });
+  }
+
+  updateEnemyAI(state, FIXED_DT);
+  state.audioEvents.push(state.waveIndex === 0 ? 'charge' : 'rally');
+  state.cameraShake = Math.max(state.cameraShake, 3.0);
+  state.logs.push({
+    time: state.time,
+    text: `⚔ WAVE ${wave.waveNumber}/${state.waveTotal}: ${wave.title} — ${wave.subtitle}`,
+    kind: 'warn',
+  });
+  recordChronicle(state, '⚔', `Wave ${wave.waveNumber}: ${wave.title}`);
+  return true;
+}
+
+export function deployWarbandCard(
+  state: SimState,
+  cardId: WarbandCardId,
+  wx?: number,
+  wy?: number,
+): { ok: boolean; reason?: string; squadId?: string } {
+  if (state.outcome) return { ok: false, reason: 'Battle ended' };
+  const card = state.waveConfig.deck.find((c) => c.id === cardId);
+  if (!card) return { ok: false, reason: 'Card not found' };
+  if (state.gold + 0.001 < card.cost) {
+    return { ok: false, reason: `Need ${card.cost} Gold` };
+  }
+
+  // Troop Deployment Card (Infantry / Ranged / Cavalry)
+  if (card.kind === 'squad' && card.archetype && card.spriteKey && card.count) {
+    if (getLivingPlayerSquadCount(state) >= state.maxPlayerSquads) {
+      return { ok: false, reason: `Max ${state.maxPlayerSquads} squads on field` };
+    }
+    const dz = state.waveConfig.deployZone;
+    const rawX = wx ?? (dz.minX + dz.maxX) * 0.5;
+    const rawY = wy ?? (dz.minY + dz.maxY) * 0.5;
+    const pt = clampToDeployZone(state, rawX, rawY);
+
+    state.gold = Math.max(0, state.gold - card.cost);
+    const id = `p_dep_${nextDeployedSquadSeq++}`;
+    const def: SquadDef = {
+      id,
+      side: 'player',
+      name: card.historicalName,
+      shortName: card.historicalName,
+      roleDesc: `${card.roleLabel} — ${card.counterTag}`,
+      archetype: card.archetype,
+      spriteKey: card.spriteKey,
+      portraitKey: card.portraitKey,
+      count: card.count,
+      x: pt.x,
+      y: pt.y,
+      facing: dz.defaultFacing,
+      formation: card.formation ?? 'line',
+      statsOverride: card.statsOverride,
+    };
+
+    const sq = buildSquadStateFromDef(state.battle, def, state.doctrineId);
+    // In active combat, newly deployed units immediately engage nearby threats; in deploy phase, they hold cleanly!
+    sq.order = state.wavePhase === 'fighting' && card.archetype !== 'archer' && card.archetype !== 'skirmisher' ? 'attackMove' : 'hold';
+    state.squads.push(sq);
+
+    // Satisfying emerald/gold Clash drop VFX + audio!
+    state.particles.push({
+      x: pt.x,
+      y: pt.y,
+      z: 4,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      size: 26,
+      alpha: 0.92,
+      life: 0,
+      maxLife: 0.8,
+      color: '#7ef29a',
+      kind: 'ring',
+    });
+    state.particles.push({
+      x: pt.x,
+      y: pt.y,
+      z: 36,
+      vx: 0,
+      vy: -14,
+      vz: 14,
+      size: 12,
+      alpha: 1,
+      life: 0,
+      maxLife: 1.35,
+      color: '#d8ffdf',
+      kind: 'text',
+      text: `${card.icon} ${card.historicalName.toUpperCase()}!`,
+    });
+    state.cameraShake = Math.max(state.cameraShake, 1.8);
+    state.audioEvents.push(card.id === 'cavalry' ? 'charge' : 'stakes');
+    pushBark(state, sq, pickAttackBark(state.battle, sq), 1.9);
+    recordChronicle(state, card.icon, `Deployed ${card.historicalName} (${card.cost} Gold)`);
+    return { ok: true, squadId: id };
+  }
+
+  // Battle Signature Card (Stakes / Pincer Surge / Shield Lock / Volley)
+  state.gold = Math.max(0, state.gold - card.cost);
+  const sig = card.signatureKind ?? 'pincer';
+  const tx = wx ?? state.battle.worldWidth * 0.5;
+  const ty = wy ?? state.battle.worldHeight * 0.52;
+
+  if (sig === 'stakes') {
+    const pt = clampToDeployZone(state, tx, ty);
+    state.stakes.push({
+      id: `stake_drop_${nextEffectId++}`,
+      squadId: 'p_cmd',
+      side: 'player',
+      x: pt.x,
+      y: pt.y,
+      facing: state.waveConfig.deployZone.defaultFacing,
+      width: 132,
+      chargesLeft: 18,
+    });
+    state.audioEvents.push('stakes');
+    state.cameraShake = Math.max(state.cameraShake, 2.2);
+    state.particles.push({
+      x: pt.x,
+      y: pt.y,
+      z: 30,
+      vx: 0,
+      vy: -12,
+      vz: 12,
+      size: 12,
+      alpha: 1,
+      life: 0,
+      maxLife: 1.4,
+      color: '#f7d894',
+      kind: 'text',
+      text: '🪵 STAKES PLANTED!',
+    });
+    state.logs.push({ time: state.time, text: '🪵 Sharpened oak stakes hammered into the mud — deadly to French cavalry!', kind: 'good' });
+    recordChronicle(state, '🪵', 'Planted defensive oak stakes');
+    return { ok: true };
+  }
+
+  if (sig === 'phalanx') {
+    let buffed = 0;
+    for (const sq of state.squads) {
+      if (sq.side !== 'player' || sq.routing || sq.aliveCount <= 0 || sq.exited) continue;
+      if (sq.def.archetype === 'phalanx' || sq.def.archetype === 'heavy_inf' || sq.def.archetype === 'commander') {
+        sq.shieldWallTimer = 6.0;
+        sq.morale = Math.min(sq.stats.moraleMax, sq.morale + 28);
+        sq.stamina = Math.min(100, sq.stamina + 25);
+        for (const sol of sq.soldiers) {
+          if (sol.alive) sol.hp = Math.min(sol.maxHp, sol.hp + sol.maxHp * 0.16);
+        }
+        buffed++;
+        for (const foe of state.squads) {
+          if (foe.side !== 'enemy' || foe.aliveCount <= 0 || foe.exited) continue;
+          const d = Math.hypot(foe.x - sq.x, foe.y - sq.y);
+          if (d < 95) {
+            const nx = (foe.x - sq.x) / (d || 1);
+            const ny = (foe.y - sq.y) / (d || 1);
+            foe.morale = Math.max(0, foe.morale - 16);
+            for (const fsol of foe.soldiers) {
+              if (!fsol.alive) continue;
+              const pushed = clampToPlayable(state, fsol.x + nx * 24, fsol.y + ny * 24);
+              fsol.x = pushed.x;
+              fsol.y = pushed.y;
+            }
+          }
+        }
+      }
+    }
+    const cmd = state.squads.find((s) => s.side === 'player' && s.def.archetype === 'commander');
+    if (cmd) {
+      state.fieldEffects.push({ id: nextEffectId++, kind: 'shield_wall', x: cmd.x, y: cmd.y, radius: 210, age: 0, duration: 2.2 });
+      pushBark(state, cmd, 'LOCK SHIELDS — PUSH!', 2.4);
+    }
+    state.audioEvents.push('rally');
+    state.cameraShake = Math.max(state.cameraShake, 3.8);
+    state.logs.push({ time: state.time, text: `🛡 SHIELD LOCK! ${buffed} Greek units brace (-55% dmg) and shove Persians back!`, kind: 'good' });
+    recordChronicle(state, '🛡', 'Triggered Spartan Shield Lock');
+    return { ok: true };
+  }
+
+  // Default / Cannae: Pincer Surge!
+  let boosted = 0;
+  for (const sq of state.squads) {
+    if (sq.side !== 'player' || sq.routing || sq.aliveCount <= 0 || sq.exited) continue;
+    if (Math.hypot(sq.x - tx, sq.y - ty) <= (card.radius ?? 190) + 95) {
+      sq.chargeOrderTimer = 6.5;
+      sq.morale = Math.min(sq.stats.moraleMax, sq.morale + 25);
+      sq.stamina = Math.min(100, sq.stamina + 30);
+      for (const sol of sq.soldiers) {
+        if (sol.alive) sol.hp = Math.min(sol.maxHp, sol.hp + sol.maxHp * 0.14);
+      }
+      boosted++;
+      if (boosted === 1) pushBark(state, sq, 'CLOSE THE JAWS!', 2.2);
+    }
+  }
+  state.fieldEffects.push({
+    id: nextEffectId++,
+    kind: 'spring_trap',
+    x: tx,
+    y: ty,
+    radius: card.radius ?? 190,
+    age: 0,
+    duration: 2.0,
+  });
+  state.audioEvents.push('rally');
+  state.cameraShake = Math.max(state.cameraShake, 2.8);
+  state.logs.push({ time: state.time, text: `⚑ PINCER SURGE! ${boosted} squad${boosted === 1 ? '' : 's'} surge with +40% flank power!`, kind: 'good' });
+  recordChronicle(state, '⚑', `Pincer Surge boosted ${boosted} squads`);
+  return { ok: true };
 }
 
 export function recordReplayFrame(state: SimState): void {
@@ -175,7 +664,7 @@ export function issueMoveOrder(
   wx: number,
   wy: number,
   facing?: number,
-  kind: 'move' | 'attackMove' = 'move',
+  kind: 'move' | 'attackMove' = 'attackMove',
 ): void {
   const selected = state.squads.filter(
     (s) => squadIds.includes(s.id) && s.side === 'player' && !s.routing && s.aliveCount > 0 && !s.exited,
@@ -267,6 +756,21 @@ export function issueLineDragOrder(
     age: 0,
     kind: 'move',
   });
+  state.particles.push({
+    x: (x1 + x2) * 0.5,
+    y: (y1 + y2) * 0.5,
+    z: 22,
+    vx: 0,
+    vy: -10,
+    vz: 10,
+    size: 10.5,
+    alpha: 0.95,
+    life: 0,
+    maxLife: 0.95,
+    color: '#ffe082',
+    kind: 'text',
+    text: 'HOLD LINE',
+  });
 }
 
 export function issueAttackOrder(state: SimState, squadIds: string[], targetId: string): void {
@@ -282,6 +786,9 @@ export function issueAttackOrder(state: SimState, squadIds: string[], targetId: 
     sq.targetY = target.y;
     sq.targetFacing = Math.atan2(target.y - sq.y, target.x - sq.x);
     sq.braced = false;
+  }
+  if (selected[0]) {
+    pushBark(state, selected[0], pickAttackBark(state.battle, selected[0]), 2.0);
   }
   state.orderFeedbacks.push({
     x: target.x,
@@ -315,6 +822,8 @@ export function issueYieldOrder(state: SimState, squadIds: string[]): void {
       state.orderFeedbacks.push({ x: sq.x, y: sq.y, color: '#e5c158', age: 0, kind: 'yield' });
     }
   }
+  const yielding = selected.find((s) => s.order === 'yield');
+  if (yielding) pushBark(state, yielding, 'Give ground—shields front!', 2.1);
 }
 
 export function issueHoldOrder(state: SimState, squadIds: string[]): void {
@@ -329,6 +838,7 @@ export function issueHoldOrder(state: SimState, squadIds: string[]): void {
     sq.targetFacing = sq.facing;
     sq.braced = true;
   }
+  if (selected[0]) pushBark(state, selected[0], 'Hold the line!', 1.9);
 }
 
 export function issueKiteOrder(state: SimState, squadIds: string[]): void {
@@ -412,6 +922,234 @@ export function setFormation(state: SimState, squadIds: string[], formation: For
   }
 }
 
+export function issueAdvanceOrder(state: SimState, squadIds: string[]): void {
+  const selected = state.squads.filter(
+    (s) => squadIds.includes(s.id) && s.side === 'player' && !s.routing && s.aliveCount > 0 && !s.exited,
+  );
+  for (const sq of selected) {
+    sq.order = 'attackMove';
+    sq.targetSquadId = null;
+    sq.targetX = sq.x;
+    sq.targetY = sq.y;
+    sq.braced = false;
+  }
+  if (selected[0]) pushBark(state, selected[0], 'Advance & engage!', 1.9);
+}
+
+export function issueFieldOrder(
+  state: SimState,
+  orderId: FieldOrderId,
+  selectedIds: string[],
+  wx?: number,
+  wy?: number,
+): boolean {
+  if (state.outcome) return false;
+  const ord = state.fieldOrders.find((o) => o.id === orderId);
+  if (!ord || ord.charges <= 0 || ord.cooldown > 0) return false;
+
+  if (orderId === 'rally') {
+    const ok = triggerRallyHorn(state);
+    if (ok) {
+      ord.charges--;
+      ord.cooldown = ord.maxCooldown;
+    }
+    return ok;
+  }
+
+  if (orderId === 'charge') {
+    let targets = state.squads.filter(
+      (s) => selectedIds.includes(s.id) && s.side === 'player' && !s.routing && s.aliveCount > 0 && !s.exited,
+    );
+    if (targets.length === 0) {
+      targets = state.squads.filter((s) => s.side === 'player' && !s.routing && s.aliveCount > 0 && !s.exited && s.stats.range === 0).slice(0, 2);
+    }
+    if (targets.length === 0) return false;
+
+    ord.charges--;
+    ord.cooldown = ord.maxCooldown;
+    const cx = targets.reduce((a, s) => a + s.x, 0) / targets.length;
+    const cy = targets.reduce((a, s) => a + s.y, 0) / targets.length;
+
+    for (const sq of targets) {
+      sq.chargeOrderTimer = 5.2;
+      sq.charging = true;
+      sq.chargeTimer = Math.max(sq.chargeTimer, 5.2);
+      sq.stamina = Math.min(100, sq.stamina + 18);
+      if (sq.order === 'hold' || sq.order === 'yield') {
+        sq.order = 'attackMove';
+        sq.braced = false;
+      }
+    }
+    state.fieldEffects.push({
+      id: nextEffectId++,
+      kind: 'charge',
+      x: cx,
+      y: cy,
+      radius: 120,
+      age: 0,
+      duration: 1.4,
+    });
+    state.audioEvents.push('charge');
+    state.cameraShake = Math.max(state.cameraShake, 2.8);
+    pushBark(state, targets[0], 'Sound the charge!!', 2.2);
+    state.logs.push({
+      time: state.time,
+      text: `📯 Bugle sounds the Charge! ${targets.length} squad${targets.length === 1 ? '' : 's'} surge forward!`,
+      kind: 'good',
+    });
+    recordChronicle(state, '📯', `Sounded the Charge on ${targets[0].def.shortName}`);
+    return true;
+  }
+
+  // Signature Historical Command (Volley / Phalanx Shield Push / Spring the Trap)
+  const baseId = state.baseBattleId;
+  const isFlip = state.modifiers.flipped;
+
+  if (baseId === 'agincourt' || (baseId === 'thermopylae' && isFlip)) {
+    const tx = wx ?? state.battle.worldWidth * 0.5;
+    const ty = wy ?? state.battle.worldHeight * 0.45;
+    const shooters = state.squads.filter(
+      (s) => s.side === 'player' && s.stats.range > 0 && s.aliveCount > 0 && !s.routing && !s.exited,
+    );
+    if (shooters.length === 0) return false;
+    ord.charges--;
+    ord.cooldown = ord.maxCooldown;
+
+    for (const sq of shooters) {
+      const living = sq.soldiers.filter((s) => s.alive);
+      const count = Math.min(living.length, 7);
+      for (let i = 0; i < count; i++) {
+        const sh = living[i];
+        const ang = seededRand(nextProjectileId * 2.1 + i) * Math.PI * 2;
+        const rad = Math.sqrt(seededRand(nextProjectileId * 3.7 + i)) * ord.radius * 0.85;
+        const px = tx + Math.cos(ang) * rad;
+        const py = ty + Math.sin(ang) * rad;
+        const dist = Math.hypot(px - sh.x, py - sh.y);
+        state.projectiles.push({
+          id: nextProjectileId++,
+          side: 'player',
+          kind: 'arrow',
+          x: sh.x,
+          y: sh.y,
+          z: 18,
+          startX: sh.x,
+          startY: sh.y,
+          targetX: px,
+          targetY: py,
+          t: 0,
+          duration: clamp(dist / 260, 0.42, 1.3),
+          arcHeight: clamp(dist * 0.36, 30, 105),
+          damage: sq.stats.missileDamage * 1.05,
+          targetSquadId: '',
+        });
+      }
+      pushBark(state, sq, 'Loose volley!!', 2.0);
+    }
+    state.fieldEffects.push({
+      id: nextEffectId++,
+      kind: 'volley',
+      x: tx,
+      y: ty,
+      radius: ord.radius,
+      age: 0,
+      duration: 1.8,
+    });
+    state.audioEvents.push('arrow');
+    state.logs.push({
+      time: state.time,
+      text: `🏹 ${ord.name}! Synchronized arrow storm rains down on the marked ground!`,
+      kind: 'good',
+    });
+    recordChronicle(state, '🏹', `Ordered ${ord.name} onto the enemy approach`);
+    return true;
+  }
+
+  if (baseId === 'thermopylae') {
+    const hoplites = state.squads.filter(
+      (s) => s.side === 'player' && !s.routing && s.aliveCount > 0 && !s.exited && s.stats.range === 0,
+    );
+    if (hoplites.length === 0) return false;
+    ord.charges--;
+    ord.cooldown = ord.maxCooldown;
+
+    for (const sq of hoplites) {
+      sq.shieldWallTimer = 5.5;
+      sq.morale = Math.min(sq.stats.moraleMax, sq.morale + 18);
+      sq.stamina = Math.min(100, sq.stamina + 20);
+      // Physical Othismos shove against adjacent Persians!
+      for (const foe of state.squads) {
+        if (foe.side !== 'enemy' || foe.aliveCount <= 0 || foe.exited) continue;
+        if (Math.hypot(foe.x - sq.x, foe.y - sq.y) < 110) {
+          foe.morale = Math.max(0, foe.morale - 12);
+          for (const fs of foe.soldiers) {
+            if (!fs.alive) continue;
+            const dx = fs.x - sq.x;
+            const dy = fs.y - sq.y;
+            const d = Math.hypot(dx, dy) || 1;
+            fs.recoilX += (dx / d) * 14;
+            fs.recoilY += (dy / d) * 14;
+          }
+        }
+      }
+    }
+    const anchor = hoplites[0];
+    state.fieldEffects.push({
+      id: nextEffectId++,
+      kind: 'shield_wall',
+      x: anchor.x,
+      y: anchor.y,
+      radius: 140,
+      age: 0,
+      duration: 1.6,
+    });
+    state.audioEvents.push('rally');
+    state.cameraShake = Math.max(state.cameraShake, 3.6);
+    pushBark(state, anchor, 'Lock shields — PUSH!!', 2.4);
+    state.logs.push({
+      time: state.time,
+      text: '🛡 PHALANX PUSH (OTHISMOS)! Bronze shields lock tight and heave the enemy back!',
+      kind: 'good',
+    });
+    recordChronicle(state, '🛡', 'Ordered Phalanx Shield Push at the Middle Gate');
+    return true;
+  }
+
+  // Cannae / default: Spring the Trap signal banner at targeted flank zone!
+  const tx = wx ?? state.battle.worldWidth * 0.5;
+  const ty = wy ?? state.battle.worldHeight * 0.52;
+  ord.charges--;
+  ord.cooldown = ord.maxCooldown;
+  let boosted = 0;
+  for (const sq of state.squads) {
+    if (sq.side !== 'player' || sq.routing || sq.aliveCount <= 0 || sq.exited) continue;
+    if (Math.hypot(sq.x - tx, sq.y - ty) <= ord.radius + 75) {
+      sq.chargeOrderTimer = 5.5;
+      sq.morale = Math.min(sq.stats.moraleMax, sq.morale + 18);
+      sq.stamina = Math.min(100, sq.stamina + 20);
+      boosted++;
+      if (boosted === 1) pushBark(state, sq, 'Close the jaws!!', 2.2);
+    }
+  }
+  state.fieldEffects.push({
+    id: nextEffectId++,
+    kind: 'spring_trap',
+    x: tx,
+    y: ty,
+    radius: ord.radius,
+    age: 0,
+    duration: 2.0,
+  });
+  state.audioEvents.push('rally');
+  state.cameraShake = Math.max(state.cameraShake, 2.5);
+  state.logs.push({
+    time: state.time,
+    text: `⚑ Signal Banner raised! ${boosted} squad${boosted === 1 ? '' : 's'} surge into the flank!`,
+    kind: 'good',
+  });
+  recordChronicle(state, '⚑', `Raised Flank Signal Banner (${boosted} squads surged)`);
+  return true;
+}
+
 export function triggerRallyHorn(state: SimState): boolean {
   if (state.rallyCooldown > 0 || state.outcome) return false;
   const cmd = state.squads.find(
@@ -475,6 +1213,8 @@ export function triggerRallyHorn(state: SimState): boolean {
     text: `📯 ${state.battle.playerCommander} sounds ${state.battle.rallyName}! (${affected} nearby squads steadied)`,
     kind: 'good',
   });
+  pushBark(state, cmd, `${state.battle.rallyName}! Stand fast!`, 2.4);
+  recordChronicle(state, '📯', `${state.battle.playerCommander} sounded ${state.battle.rallyName} (${affected} squads steadied)`);
   return true;
 }
 
@@ -485,12 +1225,67 @@ export function concedeBattle(state: SimState): void {
 
 // ==================== MAIN FIXED-TIMESTEP SIMULATION ====================
 
+export function pushTacticalAlert(
+  state: SimState,
+  id: string,
+  kind: 'king' | 'danger' | 'warn' | 'good',
+  title: string,
+  detail: string,
+  x: number,
+  y: number,
+  ttl = 7.5,
+): void {
+  const existing = state.alerts.find((a) => a.id === id);
+  if (existing) {
+    existing.kind = kind;
+    existing.title = title;
+    existing.detail = detail;
+    existing.x = x;
+    existing.y = y;
+    existing.expiresAt = state.time + ttl;
+    return;
+  }
+  state.alerts.unshift({
+    id,
+    kind,
+    title,
+    detail,
+    x,
+    y,
+    createdAt: state.time,
+    expiresAt: state.time + ttl,
+  });
+  if (state.alerts.length > 3) {
+    state.alerts.length = 3;
+  }
+}
+
 export function stepSim(state: SimState, dt = FIXED_DT): void {
   if (state.paused || state.outcome) return;
 
   state.tick++;
   state.time += dt;
   if (state.rallyCooldown > 0) state.rallyCooldown = Math.max(0, state.rallyCooldown - dt);
+  for (const ord of state.fieldOrders) {
+    if (ord.cooldown > 0) ord.cooldown = Math.max(0, ord.cooldown - dt);
+  }
+  for (let i = state.fieldEffects.length - 1; i >= 0; i--) {
+    state.fieldEffects[i].age += dt;
+    if (state.fieldEffects[i].age >= state.fieldEffects[i].duration) state.fieldEffects.splice(i, 1);
+  }
+
+  // Expire old tactical alerts, barks & weapon slashes
+  for (let i = state.alerts.length - 1; i >= 0; i--) {
+    if (state.time >= state.alerts[i].expiresAt) state.alerts.splice(i, 1);
+  }
+  for (let i = state.barks.length - 1; i >= 0; i--) {
+    state.barks[i].age += dt;
+    if (state.barks[i].age >= state.barks[i].maxLife) state.barks.splice(i, 1);
+  }
+  for (let i = state.slashes.length - 1; i >= 0; i--) {
+    state.slashes[i].age += dt;
+    if (state.slashes[i].age >= state.slashes[i].duration) state.slashes.splice(i, 1);
+  }
 
   for (let i = state.orderFeedbacks.length - 1; i >= 0; i--) {
     state.orderFeedbacks[i].age += dt;
@@ -506,9 +1301,11 @@ export function stepSim(state: SimState, dt = FIXED_DT): void {
   );
   for (const sq of state.squads) {
     sq.inCommanderAura = commanders.some(
-      (c) => c.side === sq.side && c.id !== sq.id && Math.hypot(c.x - sq.x, c.y - sq.y) <= 235,
+      (c) => c.side === sq.side && c.id !== sq.id && Math.hypot(c.x - sq.x, c.y - sq.y) <= 245,
     );
     if (sq.rallyBoostTimer > 0) sq.rallyBoostTimer = Math.max(0, sq.rallyBoostTimer - dt);
+    if (sq.chargeOrderTimer > 0) sq.chargeOrderTimer = Math.max(0, sq.chargeOrderTimer - dt);
+    if (sq.shieldWallTimer > 0) sq.shieldWallTimer = Math.max(0, sq.shieldWallTimer - dt);
     sq.engagedIds = [];
     sq.engaged = false;
     sq.flanked = false;
@@ -525,14 +1322,133 @@ export function stepSim(state: SimState, dt = FIXED_DT): void {
   stepMoraleAndStamina(state, dt);
   stepParticles(state, dt);
 
+  if (state.pendingDefeatTimer !== null) {
+    state.pendingDefeatTimer -= dt;
+    if (state.pendingDefeatTimer <= 0) {
+      const reason = state.pendingDefeatReason;
+      state.pendingDefeatTimer = null;
+      finalizeOutcome(state, 'enemy', false, false, reason ?? undefined);
+      return;
+    }
+  }
+
+  if (state.waveMode) {
+    stepWaveDirector(state, dt);
+  }
+
   if (state.tick % 6 === 0) {
     evaluateBeats(state, dt * 6);
+    stepTacticalAlerts(state);
     updateMomentumShare(state);
+    stepLiveStarsAndTension(state);
     checkVictory(state);
   }
 
   if (state.time - state.lastReplayTime >= 1.5) {
     recordReplayFrame(state);
+  }
+}
+
+function stepWaveDirector(state: SimState, dt: number): void {
+  if (state.outcome || state.wavePhase === 'deploy') return;
+
+  if (state.wavePhase === 'intermission') {
+    // Gentle passive gold refill during breather
+    state.gold = Math.min(state.maxGold, state.gold + state.goldRate * 0.55 * dt);
+    state.waveTimer = Math.max(0, state.waveTimer - dt);
+    if (state.waveTimer <= 0) {
+      startNextWave(state);
+    }
+    return;
+  }
+
+  // Fighting phase: regenerate Gold steadily like Clash Royale!
+  state.gold = Math.min(state.maxGold, state.gold + state.goldRate * dt);
+
+  // Check if all enemies in the active wave are broken or slain
+  let activeEnemiesStanding = 0;
+  for (const sq of state.squads) {
+    if (sq.side === 'enemy' && sq.aliveCount > 0 && !sq.routing && !sq.exited) {
+      activeEnemiesStanding++;
+    }
+  }
+
+  if (activeEnemiesStanding === 0 && state.time > 1.0) {
+    const clearedWave = state.waveConfig.waves[state.waveIndex];
+    const nextIdx = state.waveIndex + 1;
+
+    if (nextIdx < state.waveTotal) {
+      // Wave Cleared -> Enter 5.5s Tactical Breather + Show Next Wave Red Arrows!
+      const bonus = clearedWave?.clearBonusGold ?? 3;
+      state.gold = Math.min(state.maxGold, state.gold + bonus);
+      state.waveIndex = nextIdx;
+      state.wavePhase = 'intermission';
+      state.waveTimer = 5.5;
+
+      // Star milestone slam!
+      const starNum = Math.min(2, nextIdx);
+      if (state.liveStars < starNum) {
+        state.liveStars = starNum;
+        state.pendingStarPopup = {
+          stars: starNum,
+          label: `WAVE ${nextIdx} CLEARED! +${bonus} 🪙`,
+        };
+        state.audioEvents.push('star');
+      }
+
+      // Refresh surviving player troops between waves (heal 22% HP + morale + stamina!)
+      for (const sq of state.squads) {
+        if (sq.side === 'player' && sq.aliveCount > 0 && !sq.exited) {
+          sq.routing = false;
+          sq.morale = Math.min(sq.stats.moraleMax, sq.morale + 28);
+          sq.stamina = Math.min(100, sq.stamina + 35);
+          if (sq.stats.ammo > 0) sq.ammo = Math.min(sq.stats.ammo, sq.ammo + 10);
+          for (const sol of sq.soldiers) {
+            if (sol.alive) sol.hp = Math.min(sol.maxHp, sol.hp + sol.maxHp * 0.22);
+          }
+        }
+      }
+
+      const cmd = state.squads.find((s) => s.side === 'player' && s.def.archetype === 'commander');
+      if (cmd) {
+        state.particles.push({
+          x: cmd.x,
+          y: cmd.y,
+          z: 42,
+          vx: 0,
+          vy: -12,
+          vz: 14,
+          size: 13,
+          alpha: 1,
+          life: 0,
+          maxLife: 1.8,
+          color: '#ffe07d',
+          kind: 'text',
+          text: `+${bonus} 🪙 WAVE CLEAR!`,
+        });
+      }
+
+      const upcoming = state.waveConfig.waves[nextIdx];
+      state.logs.push({
+        time: state.time,
+        text: `★ Wave ${nextIdx} cleared (+${bonus} 🪙)! Next: ${upcoming.title} in 5s — check the red arrows!`,
+        kind: 'good',
+      });
+      pushTacticalAlert(
+        state,
+        `wave_next_${nextIdx}`,
+        'good',
+        `★ WAVE ${nextIdx} CLEARED! (+${bonus} 🪙)`,
+        `Next up: ${upcoming.title} — drop counters in your green zone!`,
+        cmd?.x ?? state.battle.worldWidth * 0.5,
+        cmd?.y ?? state.battle.worldHeight * 0.5,
+        5.5,
+      );
+    } else {
+      // ALL WAVES CLEARED -> 3-STAR VICTORY!
+      state.liveStars = 3;
+      finalizeOutcome(state, 'player', false, false);
+    }
   }
 }
 
@@ -597,20 +1513,35 @@ function stepMovement(state: SimState, dt: number): void {
     let attackTarget: SquadState | null = null;
     if (sq.order === 'attack' && sq.targetSquadId) {
       const t = state.squads.find((s) => s.id === sq.targetSquadId && s.aliveCount > 0 && !s.exited);
-      if (t) {
+      if (t && !t.routing) {
         attackTarget = t;
         sq.targetX = t.x;
         sq.targetY = t.y;
         sq.targetFacing = Math.atan2(t.y - sq.y, t.x - sq.x);
+      } else if (t && t.routing) {
+        // Target broke & is fleeing — switch player squads cleanly to auto-fight nearby threats instead of chasing off the map!
+        if (sq.side === 'player') {
+          sq.order = 'attackMove';
+          sq.targetSquadId = null;
+          sq.targetX = sq.x;
+          sq.targetY = sq.y;
+        } else {
+          attackTarget = t;
+          sq.targetX = t.x;
+          sq.targetY = t.y;
+        }
       } else {
-        sq.order = 'hold';
+        sq.order = sq.side === 'player' ? 'attackMove' : 'hold';
         sq.targetSquadId = null;
         sq.targetX = sq.x;
         sq.targetY = sq.y;
       }
-    } else if (sq.order === 'attackMove') {
+    }
+    if (sq.order === 'attackMove') {
+      // Auto-Fight mode: generous 215px aggro radius so squads automatically charge & fight nearby foes unless told to Hold!
+      const detectR = sq.side === 'player' ? (sq.stats.range > 0 ? Math.max(210, sq.stats.range * 0.9) : 215) : 145;
       let nearest: SquadState | null = null;
-      let nd = 135;
+      let nd = detectR;
       for (const f of oppPool) {
         const d = Math.hypot(f.x - sq.x, f.y - sq.y);
         if (d < nd) {
@@ -621,6 +1552,36 @@ function stepMovement(state: SimState, dt: number): void {
       if (nearest) {
         attackTarget = nearest;
         sq.targetFacing = Math.atan2(nearest.y - sq.y, nearest.x - sq.x);
+      }
+    } else if (sq.side === 'player' && sq.order === 'hold') {
+      // Smart Hold: automatically pivot toward nearby threats so squads don't get lazily backstabbed,
+      // and let skirmishers step back gently if heavy melee charges into their face!
+      let closest: SquadState | null = null;
+      let cd = 175;
+      for (const f of oppPool) {
+        const d = Math.hypot(f.x - sq.x, f.y - sq.y);
+        if (d < cd) {
+          cd = d;
+          closest = f;
+        }
+      }
+      if (closest) {
+        sq.targetFacing = Math.atan2(closest.y - sq.y, closest.x - sq.x);
+        if (sq.stats.range === 0 && cd < 86) {
+          attackTarget = closest;
+        } else if (
+          (sq.def.archetype === 'skirmisher' || sq.def.archetype === 'light_cav') &&
+          sq.ammo > 0 &&
+          cd < 92 &&
+          closest.def.archetype !== 'skirmisher'
+        ) {
+          const awayX = sq.x - closest.x;
+          const awayY = sq.y - closest.y;
+          const d = Math.hypot(awayX, awayY) || 1;
+          const pt = clampToPlayable(state, sq.x + (awayX / d) * 95, sq.y + (awayY / d) * 95, 38);
+          sq.targetX = pt.x;
+          sq.targetY = pt.y;
+        }
       }
     } else if (sq.order === 'kite') {
       let closest: SquadState | null = null;
@@ -684,8 +1645,8 @@ function stepMovement(state: SimState, dt: number): void {
     sq.facing = lerpAngle(sq.facing, sq.targetFacing, turnRate * dt);
 
     const living = sq.soldiers.filter((s) => s.alive);
-    const anchorX = attackTarget && sq.stats.range === 0 ? attackTarget.x : sq.targetX;
-    const anchorY = attackTarget && sq.stats.range === 0 ? attackTarget.y : sq.targetY;
+    const anchorX = attackTarget && sq.stats.range === 0 && sq.order !== 'hold' ? attackTarget.x : sq.targetX;
+    const anchorY = attackTarget && sq.stats.range === 0 && sq.order !== 'hold' ? attackTarget.y : sq.targetY;
     const slots = computeFormationSlots(
       living.length,
       anchorX,
@@ -698,11 +1659,11 @@ function stepMovement(state: SimState, dt: number): void {
 
     const speedMult = isYielding
       ? 0.28
-      : sq.charging
-        ? sq.stats.isMounted
-          ? 1.42
-          : 1.16
-        : 1.0;
+      : (sq.charging
+          ? sq.stats.isMounted
+            ? 1.42
+            : 1.16
+          : 1.0) * (sq.chargeOrderTimer > 0 ? 1.24 : 1.0);
     const moveSpd = baseSpeed * speedMult;
 
     for (let i = 0; i < living.length; i++) {
@@ -710,12 +1671,14 @@ function stepMovement(state: SimState, dt: number): void {
       if (sol.lungeTimer > 0) sol.lungeTimer = Math.max(0, sol.lungeTimer - dt);
       if (sol.hitFlash > 0) sol.hitFlash = Math.max(0, sol.hitFlash - dt);
       if (sol.attackCd > 0) sol.attackCd = Math.max(0, sol.attackCd - dt);
+      sol.recoilX *= Math.exp(-dt * 12);
+      sol.recoilY *= Math.exp(-dt * 12);
 
       let gx = slots[i].x;
       let gy = slots[i].y;
-      if (attackTarget && sq.stats.range === 0 && Math.hypot(sol.x - attackTarget.x, sol.y - attackTarget.y) < 118) {
+      if (attackTarget && sq.stats.range === 0 && Math.hypot(sol.x - attackTarget.x, sol.y - attackTarget.y) < 130) {
         let bestS: SoldierState | null = null;
-        let bestD = 98;
+        let bestD = sq.order === 'hold' ? 68 : 112;
         for (const es of attackTarget.soldiers) {
           if (!es.alive) continue;
           const d = Math.hypot(es.x - sol.x, es.y - sol.y);
@@ -725,10 +1688,12 @@ function stepMovement(state: SimState, dt: number): void {
           }
         }
         if (bestS) {
-          const stopDist = sq.stats.radius + attackTarget.stats.radius + 1;
+          // Maintain a crisp visible 1-on-1 dueling gap so combatants face off cleanly instead of stacking!
+          const stopDist = sq.stats.radius + attackTarget.stats.radius + 5;
           const dx = bestS.x - sol.x;
           const dy = bestS.y - sol.y;
           const d = Math.hypot(dx, dy) || 1;
+          sol.targetSoldierId = bestS.id;
           if (d > stopDist) {
             gx = bestS.x - (dx / d) * stopDist;
             gy = bestS.y - (dy / d) * stopDist;
@@ -813,6 +1778,7 @@ function stepMovement(state: SimState, dt: number): void {
             sol.x -= Math.cos(sol.facing) * 14;
             sol.y -= Math.sin(sol.facing) * 14;
             st.chargesLeft--;
+            state.cameraShake = Math.max(state.cameraShake, 4.4);
             state.particles.push({
               x: sol.x, y: sol.y, z: 18, vx: 0, vy: -10, vz: 16,
               size: 5, alpha: 0.95, life: 0, maxLife: 0.35, color: '#ffe07d', kind: 'spark',
@@ -884,7 +1850,7 @@ function stepSeparation(state: SimState, dt: number): void {
           const j = bucket[bi];
           if (j <= i) continue;
           const b = allLiving[j];
-          const minD = (a.r + b.r) * (a.side === b.side ? 0.94 : 1.02);
+          const minD = (a.r + b.r) * (a.side === b.side ? 0.98 : 1.18);
           const dx = b.sol.x - a.sol.x;
           const dy = b.sol.y - a.sol.y;
           const d2 = dx * dx + dy * dy;
@@ -1057,7 +2023,7 @@ function stepMelee(state: SimState, dt: number): void {
       if (Math.hypot(ps.x - es.x, ps.y - es.y) > approxR) continue;
 
       let pairEngaged = false;
-      const reach = ps.stats.radius + es.stats.radius + 9;
+      const reach = ps.stats.radius + es.stats.radius + 14;
       const reach2 = reach * reach;
 
       for (const a of ps.soldiers) {
@@ -1135,9 +2101,9 @@ function performStrike(
   defSq: SquadState,
   def: SoldierState,
 ): void {
-  // Deliberate, readable AoE2-paced melee swings (~1.75–2.25s between strikes per soldier)
-  att.attackCd = 1.65 + seededRand(att.id + state.tick) * 0.6;
-  att.lungeTimer = 0.24;
+  // Deliberate, readable AoE2-paced melee swings (~1.45–1.95s between strikes per soldier)
+  att.attackCd = 1.45 + seededRand(att.id + state.tick) * 0.52;
+  att.lungeTimer = 0.28;
   att.facing = Math.atan2(def.y - att.y, def.x - att.x);
 
   const strikeAng = Math.atan2(att.y - def.y, att.x - def.x);
@@ -1184,6 +2150,11 @@ function performStrike(
   // Agincourt mallet bonus: nimble unarmored fighters tear into exhausted armored knights in mud!
   const malletMult = attSq.stats.armor < 4 && defSq.inMud && defSq.stats.armor >= 7 && defSq.stamina < 65 ? 1.52 : 1.0;
 
+  // Historical Field Order boosts & clear Defensive Hold stance bonuses!
+  const chargeOrderAttMult = attSq.chargeOrderTimer > 0 ? 1.38 : 1.0;
+  const bracedDefMult = defSq.braced && rel < Math.PI * 0.45 ? 0.76 : 1.0;
+  const shieldWallDefMult = defSq.shieldWallTimer > 0 && rel < Math.PI * 0.48 ? 0.48 : 1.0;
+
   const effectiveArmor = defSq.stats.armor * (rel > Math.PI * 0.62 ? 0.35 : rel > Math.PI * 0.3 ? 0.68 : 1.0);
   const raw =
     (attSq.stats.attack + charge * 0.55) *
@@ -1194,40 +2165,91 @@ function performStrike(
     momentumMult *
     crampMult *
     yieldAttMult *
-    malletMult;
-  const mitigated = Math.max(1.5, (raw - effectiveArmor * 0.76) * 0.34 * yieldDefMult * wallDefMult);
+    malletMult *
+    chargeOrderAttMult;
+  const mitigated = Math.max(
+    1.5,
+    (raw - effectiveArmor * 0.76) * 0.34 * yieldDefMult * wallDefMult * bracedDefMult * shieldWallDefMult,
+  );
   const finalDmg = mitigated * (0.84 + seededRand(att.id * 3 + def.id + state.tick) * 0.32);
 
   def.hp -= finalDmg;
-  def.hitFlash = 0.14;
+  def.hitFlash = 0.22;
 
-  // Normalized per-hit morale shock scaled inversely by squad size so large 24-man squads don't insta-rout
-  const sizeNorm = 10 / Math.max(8, defSq.initialCount);
-  const baseShock = (0.085 + (charge > 0 ? 0.18 : 0)) * sizeNorm * dirMorale;
+  // Visible recoil knockback so you clearly see each blow land!
+  const kdx = def.x - att.x;
+  const kdy = def.y - att.y;
+  const kd = Math.hypot(kdx, kdy) || 1;
+  const kick = charge > 6 ? 7.5 : dirDmg > 1.4 ? 6.0 : 4.0;
+  def.recoilX = (kdx / kd) * kick;
+  def.recoilY = (kdy / kd) * kick;
+  if (charge > 12 && attSq.stats.isMounted) {
+    state.cameraShake = Math.max(state.cameraShake, 3.2);
+  }
+
+  // Visible weapon slash arc / spear thrust connecting attacker & defender!
+  const isSpear = attSq.def.archetype === 'phalanx' || attSq.def.spriteKey === 'c-spr';
+  const slashKind = attSq.stats.isMounted
+    ? 'cav'
+    : isSpear
+      ? 'spear'
+      : defSq.braced && rel < Math.PI * 0.35 && finalDmg < 8
+        ? 'block'
+        : 'sword';
+  state.slashes.push({
+    x1: att.x,
+    y1: att.y,
+    x2: def.x,
+    y2: def.y,
+    kind: slashKind,
+    color:
+      slashKind === 'block'
+        ? '#9bd4ff'
+        : dirDmg > 1.4
+          ? '#ff7a5c'
+          : charge > 6
+            ? '#ffe078'
+            : '#fff5dc',
+    age: 0,
+    duration: 0.26,
+  });
+
+  // Normalized per-hit morale shock scaled inversely by squad size
+  const sizeNorm = 7 / Math.max(5, defSq.initialCount);
+  const baseShock = (0.11 + (charge > 0 ? 0.22 : 0)) * sizeNorm * dirMorale;
   const defMit = (defSq.rallyBoostTimer > 0 ? 0.45 : 1.0) * (defSq.order === 'yield' && rel < Math.PI * 0.45 ? 0.58 : 1.0);
   defSq.morale = Math.max(0, defSq.morale - baseShock * defMit);
 
-  if (seededRand(state.tick + att.id * 5) > 0.6) {
+  if (seededRand(state.tick + att.id * 5) > 0.32) {
     state.particles.push({
       x: (att.x + def.x) * 0.5,
       y: (att.y + def.y) * 0.5,
-      z: 16,
-      vx: (seededRand(att.id + state.tick) - 0.5) * 40,
-      vy: (seededRand(def.id + state.tick) - 0.5) * 30,
-      vz: 24 + seededRand(state.tick) * 20,
-      size: charge > 6 ? 4.5 : 2.8,
-      alpha: 0.95,
+      z: 18,
+      vx: (seededRand(att.id + state.tick) - 0.5) * 48,
+      vy: (seededRand(def.id + state.tick) - 0.5) * 34,
+      vz: 26 + seededRand(state.tick) * 22,
+      size: charge > 6 ? 5.2 : 3.4,
+      alpha: 0.98,
       life: 0,
-      maxLife: 0.24,
-      color: charge > 6 ? '#ffd875' : '#fff5d6',
+      maxLife: 0.28,
+      color: slashKind === 'block' ? '#bce4ff' : charge > 6 ? '#ffd875' : '#fff5d6',
       kind: 'spark',
     });
+  }
+
+  if (rel > Math.PI * 0.3 && !defSq.routing && attSq.side === 'player') {
+    attSq.flanksLanded++;
+    if (rel > Math.PI * 0.62 && state.time - (state.flags[`rear_bark_${attSq.id}`] ?? -99) > 9) {
+      state.flags[`rear_bark_${attSq.id}`] = state.time;
+      pushBark(state, attSq, 'Hit their backs!', 2.0);
+      pushBark(state, defSq, 'Behind us!!', 2.0);
+    }
   }
 
   if (def.hp <= 0) {
     attSq.kills++;
     killSoldier(state, def, defSq);
-    const killShock = (11.5 / Math.max(6, defSq.initialCount)) * dirMorale * (defSq.order === 'yield' ? 0.7 : 1.0);
+    const killShock = (11.5 / Math.max(4, defSq.initialCount)) * dirMorale * (defSq.order === 'yield' ? 0.7 : 1.0);
     defSq.morale = Math.max(0, defSq.morale - killShock);
   }
 }
@@ -1254,14 +2276,112 @@ function killSoldier(state: SimState, sol: SoldierState, sq: SquadState): void {
   if (sq.def.archetype === 'commander') {
     const rem = sq.soldiers.filter((s) => s.alive).length;
     if (rem === 0) {
-      state.logs.push({
-        time: state.time,
-        text: `${sq.def.name} has fallen on the field!`,
-        kind: sq.side === 'enemy' ? 'good' : 'warn',
-      });
-      for (const ally of state.squads) {
-        if (ally.side === sq.side && !ally.routing && ally.aliveCount > 0) {
-          ally.morale = Math.max(0, ally.morale - 18);
+      if (sq.side === 'player') {
+        const otherPlayerCmdAlive = state.squads.some(
+          (other) =>
+            other.side === 'player' &&
+            other.def.archetype === 'commander' &&
+            other.id !== sq.id &&
+            other.soldiers.some((s) => s.alive),
+        );
+        state.cameraShake = Math.max(state.cameraShake, otherPlayerCmdAlive ? 6.0 : 8.5);
+        state.slowMoTimer = Math.max(state.slowMoTimer, 1.15);
+        state.slowMoScale = 0.34;
+        state.audioEvents.push('rout_player');
+        recordChronicle(state, '☠', `${sq.def.name} fell on the field`);
+        state.logs.push({
+          time: state.time,
+          text: otherPlayerCmdAlive
+            ? `☠ ${sq.def.name.toUpperCase()} HAS FALLEN! Protect your remaining commander!`
+            : `☠ ${sq.def.name.toUpperCase()} HAS FALLEN! Without your commander, the line collapses!`,
+          kind: 'warn',
+        });
+        pushTacticalAlert(
+          state,
+          `king_dead_${sq.id}`,
+          'king',
+          `☠ ${sq.def.name.toUpperCase()} HAS FALLEN!`,
+          otherPlayerCmdAlive
+            ? 'Your co-commander still lives—protect them and rally the line!'
+            : 'Your commander was slain on the field — battle lost.',
+          sq.x,
+          sq.y,
+          12,
+        );
+        state.particles.push({
+          x: sq.x,
+          y: sq.y,
+          z: 42,
+          vx: 0,
+          vy: -10,
+          vz: 12,
+          size: 15,
+          alpha: 1,
+          life: 0,
+          maxLife: 2.2,
+          color: '#ff6b5e',
+          kind: 'text',
+          text: `${sq.def.shortName.toUpperCase()} FALLEN!`,
+        });
+        for (const ally of state.squads) {
+          if (ally.side === 'player' && !ally.routing && ally.aliveCount > 0) {
+            ally.morale = Math.max(0, ally.morale - (otherPlayerCmdAlive ? 20 : 36));
+          }
+        }
+        if (!otherPlayerCmdAlive && state.pendingDefeatTimer === null && !state.outcome) {
+          state.pendingDefeatTimer = 2.2;
+          state.pendingDefeatReason = `${sq.def.name} fell in combat—when the commander dies, the army loses heart and the day is lost.`;
+        }
+      } else {
+        const otherEnemyCmdAlive = state.squads.some(
+          (other) =>
+            other.side === 'enemy' &&
+            other.def.archetype === 'commander' &&
+            other.id !== sq.id &&
+            other.soldiers.some((s) => s.alive),
+        );
+        state.cameraShake = Math.max(state.cameraShake, 6.2);
+        state.slowMoTimer = Math.max(state.slowMoTimer, 1.0);
+        state.slowMoScale = 0.35;
+        state.audioEvents.push('rout_enemy');
+        recordChronicle(state, '👑', `${sq.def.name} was slain in combat!`);
+        state.logs.push({
+          time: state.time,
+          text: `👑 ${sq.def.name} has been SLAIN! ${otherEnemyCmdAlive ? 'Enemy morale reels!' : 'The enemy army panics without its leader!'}`,
+          kind: 'good',
+        });
+        pushTacticalAlert(
+          state,
+          `enemy_cmd_${sq.id}`,
+          'good',
+          `👑 ${sq.def.name.toUpperCase()} SLAIN!`,
+          otherEnemyCmdAlive
+            ? 'Enemy morale drops sharply across the field!'
+            : 'Enemy leadership shattered — their army is collapsing!',
+          sq.x,
+          sq.y,
+          8,
+        );
+        state.particles.push({
+          x: sq.x,
+          y: sq.y,
+          z: 42,
+          vx: 0,
+          vy: -10,
+          vz: 12,
+          size: 14,
+          alpha: 1,
+          life: 0,
+          maxLife: 2.0,
+          color: '#ffe078',
+          kind: 'text',
+          text: `${sq.def.shortName.toUpperCase()} SLAIN!`,
+        });
+        const drop = otherEnemyCmdAlive ? 18 : 30;
+        for (const foe of state.squads) {
+          if (foe.side === 'enemy' && !foe.routing && foe.aliveCount > 0) {
+            foe.morale = Math.max(0, foe.morale - drop);
+          }
         }
       }
     }
@@ -1274,7 +2394,8 @@ function stepMoraleAndStamina(state: SimState, dt: number): void {
 
     const heavyMudDrain = sq.inMud && (sq.stats.isMounted || sq.stats.armor >= 7) ? 2.15 : 1.0;
     if (sq.engaged) {
-      sq.stamina = Math.max(0, sq.stamina - (sq.order === 'yield' ? 0.8 : 1.35) * heavyMudDrain * dt);
+      const stanceDrain = sq.order === 'yield' ? 0.8 : sq.braced ? 0.95 : 1.35;
+      sq.stamina = Math.max(0, sq.stamina - stanceDrain * heavyMudDrain * dt);
     } else if (sq.charging) {
       sq.stamina = Math.max(0, sq.stamina - 2.3 * heavyMudDrain * dt);
     } else {
@@ -1338,7 +2459,25 @@ function stepMoraleAndStamina(state: SimState, dt: number): void {
       sq.routing = true;
       sq.charging = false;
       if (ratio <= 0.3 || sq.surrounded) sq.shattered = true;
+      state.cameraShake = Math.max(state.cameraShake, 2.5);
       state.audioEvents.push(sq.side === 'enemy' ? 'rout_enemy' : 'rout_player');
+      // Credit nearest engaged opposing squad with causing this rout + trigger bark & first-rout slow-mo!
+      if (sq.side === 'enemy') {
+        const victor = state.squads.find((s) => s.side === 'player' && sq.engagedIds.includes(s.id));
+        if (victor) {
+          victor.routsCaused++;
+          pushBark(state, victor, 'They’re breaking! Press on!', 2.2);
+        }
+        if (!state.flags.firstEnemyRout) {
+          state.flags.firstEnemyRout = 1;
+          state.slowMoTimer = Math.max(state.slowMoTimer, 0.75);
+          state.slowMoScale = 0.42;
+          recordChronicle(state, '⚔', `${sq.def.name} broke and fled${victor ? ` before ${victor.def.shortName}` : ''}`);
+        }
+      } else {
+        pushBark(state, sq, 'Fall back! Save yourselves!', 2.0);
+        recordChronicle(state, '🏳', `${sq.def.name} wavered and routed`);
+      }
       state.logs.push({
         time: state.time,
         text:
@@ -1360,8 +2499,11 @@ function stepMoraleAndStamina(state: SimState, dt: number): void {
         maxLife: 1.5,
         color: sq.side === 'enemy' ? '#ffe07d' : '#ff8c80',
         kind: 'text',
-        text: sq.side === 'enemy' ? 'BROKEN!' : 'ROUTING!',
+        text: sq.side === 'enemy' ? (state.waveMode ? 'BROKEN! +1.5 🪙' : 'BROKEN!') : 'ROUTING!',
       });
+      if (sq.side === 'enemy' && state.waveMode) {
+        state.gold = Math.min(state.maxGold, state.gold + 1.5);
+      }
     }
   }
 }
@@ -1383,6 +2525,248 @@ function stepParticles(state: SimState, dt: number): void {
   }
 }
 
+function stepTacticalAlerts(state: SimState): void {
+  const t = state.time;
+
+  // 1. King / Commander danger alert
+  const cmd = state.squads.find(
+    (s) => s.side === 'player' && s.def.archetype === 'commander' && s.aliveCount > 0 && !s.exited,
+  );
+  if (cmd) {
+    const cmdRatio = cmd.aliveCount / Math.max(1, cmd.initialCount);
+    if ((cmd.engaged || cmdRatio <= 0.65) && t - (state.flags.alertKingTs ?? -99) > 10) {
+      state.flags.alertKingTs = t;
+      pushTacticalAlert(
+        state,
+        'king_danger',
+        'king',
+        `👑 ${cmd.def.name.toUpperCase()} IN DANGER!`,
+        `Keep ${cmd.def.shortName} behind your front line—if your leader falls, you lose!`,
+        cmd.x,
+        cmd.y,
+        6.5,
+      );
+    }
+  }
+
+  // 2. Battle-specific high-value Lieutenant callouts
+  if (state.battle.id === 'thermopylae') {
+    const immPath = state.squads.find((s) => s.id === 'p_imm_path' && s.aliveCount > 0 && !s.routing);
+    if (immPath && state.flags.perImmortals && !state.flags.alertGoatWarn) {
+      state.flags.alertGoatWarn = 1;
+      pushTacticalAlert(
+        state,
+        'th_goat',
+        'danger',
+        '⚠ GOAT PATH BREACHED!',
+        'Immortals are climbing the southern mountain track—click to jump & reinforce Phocians (4)!',
+        immPath.x,
+        immPath.y,
+        9.5,
+      );
+    }
+    const tiredSpartan = state.squads.find(
+      (s) => (s.id === 'g_spartan_1' || s.id === 'g_spartan_2') && s.aliveCount > 0 && !s.routing && s.stamina < 32,
+    );
+    if (tiredSpartan && !state.flags.alertSpartanTired) {
+      state.flags.alertSpartanTired = 1;
+      pushTacticalAlert(
+        state,
+        'th_tired',
+        'warn',
+        '⚠ SPARTANS EXHAUSTED',
+        'Pull tired Spartans back and rotate fresh Thespians (2) or Allies (3) into the gate!',
+        tiredSpartan.x,
+        tiredSpartan.y,
+        8,
+      );
+    }
+  } else if (state.battle.id === 'agincourt') {
+    const anyStakes = state.stakes.length > 0;
+    if (state.flags.frProvoked && !anyStakes && !state.flags.alertAgStakes) {
+      state.flags.alertAgStakes = 1;
+      const arch = state.squads.find((s) => s.id === 'e_arch_l' && s.aliveCount > 0);
+      if (arch) {
+        pushTacticalAlert(
+          state,
+          'ag_stakes_warn',
+          'danger',
+          '⚠ FRENCH KNIGHTS CHARGING!',
+          'Select Longbowmen (1 / 2) and press Stakes [F] to impale charging cavalry!',
+          arch.x,
+          arch.y,
+          8.5,
+        );
+      }
+    }
+  } else if (state.battle.id === 'cannae') {
+    const g2 = state.squads.find((s) => s.id === 'c_g2' && s.aliveCount > 0 && !s.routing);
+    if (g2 && g2.engaged && g2.order !== 'yield' && !state.flags.alertCannaeYield) {
+      state.flags.alertCannaeYield = 1;
+      pushTacticalAlert(
+        state,
+        'can_yield',
+        'warn',
+        '↩ CENTER CLASHING!',
+        'Select Center (1) and press Fall Back [R] to pull the legions deeper into your trap.',
+        g2.x,
+        g2.y,
+        7.5,
+      );
+    }
+    const legC = state.squads.find((s) => s.id === 'r_inf2' && s.aliveCount > 0 && !s.routing);
+    if (legC && legC.y > 545 && !state.flags.alertCannaeJaws) {
+      state.flags.alertCannaeJaws = 1;
+      pushTacticalAlert(
+        state,
+        'can_jaws',
+        'good',
+        '⚔ SPRING THE AFRICAN JAWS!',
+        'Rome pushed deep—select Africans (2) and right-click the Roman flanks!',
+        legC.x,
+        legC.y,
+        8,
+      );
+    }
+  }
+
+  // Fog of War spotting notifications when hidden enemies emerge from the mist!
+  if (state.modifiers.fogOfWar) {
+    for (const enemy of state.squads) {
+      if (enemy.side !== 'enemy' || enemy.aliveCount <= 0 || enemy.exited) continue;
+      const key = `spot_${enemy.id}`;
+      if (!state.flags[key] && isSquadVisible(state, enemy)) {
+        state.flags[key] = 1;
+        if (t > 2.5) {
+          pushTacticalAlert(
+            state,
+            key,
+            'warn',
+            `👁 ${enemy.def.shortName.toUpperCase()} SPOTTED!`,
+            `Enemy ${enemy.def.name} emerged from the fog—click to inspect!`,
+            enemy.x,
+            enemy.y,
+            5.5,
+          );
+        }
+      }
+    }
+  }
+
+  // 3. Generic friendly distress alerts (surrounded or routing)
+  for (const sq of state.squads) {
+    if (sq.side !== 'player' || sq.exited || sq.aliveCount <= 0) continue;
+    if (sq.surrounded && t - (state.flags[`sur_${sq.id}`] ?? -99) > 14) {
+      state.flags[`sur_${sq.id}`] = t;
+      pushTacticalAlert(
+        state,
+        `sur_${sq.id}`,
+        'danger',
+        `⚠ ${sq.def.shortName.toUpperCase()} SURROUNDED!`,
+        'Click to jump — reinforce them or sound Rally [B]!',
+        sq.x,
+        sq.y,
+        6,
+      );
+      break;
+    }
+    if (sq.routing && !sq.shattered && t - (state.flags[`rt_${sq.id}`] ?? -99) > 16) {
+      state.flags[`rt_${sq.id}`] = t;
+      pushTacticalAlert(
+        state,
+        `rt_${sq.id}`,
+        'warn',
+        `🏳 ${sq.def.shortName.toUpperCase()} ROUTING!`,
+        'Press Rally [B] to steady wavering troops near your commander.',
+        sq.x,
+        sq.y,
+        6,
+      );
+      break;
+    }
+  }
+}
+
+function stepLiveStarsAndTension(state: SimState): void {
+  if (state.waveMode) {
+    let playerCmdInDanger = false;
+    let totalSpawnedEnemyStanding = 0;
+    let totalSpawnedEnemyInit = 0;
+    for (const sq of state.squads) {
+      if (sq.side === 'enemy') {
+        totalSpawnedEnemyInit += sq.initialCount;
+        if (!sq.routing && !sq.exited && sq.aliveCount > 0) totalSpawnedEnemyStanding += sq.aliveCount;
+      } else if (sq.def.archetype === 'commander' && (sq.engaged || sq.aliveCount / Math.max(1, sq.initialCount) <= 0.65)) {
+        playerCmdInDanger = true;
+      }
+    }
+    const defeatedInSpawned = Math.max(0, totalSpawnedEnemyInit - totalSpawnedEnemyStanding);
+    state.progressPct = clamp(
+      Math.round((defeatedInSpawned / Math.max(1, state.totalWaveEnemiesInit)) * 100),
+      0,
+      100,
+    );
+    state.heartbeatActive =
+      !state.paused &&
+      !state.outcome &&
+      (playerCmdInDanger || state.waveIndex === state.waveTotal - 1);
+    return;
+  }
+
+  let eStand = 0;
+  let eInit = 0;
+  let pStand = 0;
+  let pInit = 0;
+  let enemyCmdSlain = false;
+  let playerCmdInDanger = false;
+
+  for (const sq of state.squads) {
+    if (sq.side === 'enemy') {
+      eInit += sq.initialCount;
+      if (!sq.routing && !sq.exited && sq.aliveCount > 0) eStand += sq.aliveCount;
+      if (sq.def.archetype === 'commander' && sq.aliveCount === 0) enemyCmdSlain = true;
+    } else {
+      pInit += sq.initialCount;
+      if (!sq.routing && !sq.exited && sq.aliveCount > 0) pStand += sq.aliveCount;
+      if (sq.def.archetype === 'commander' && (sq.engaged || sq.aliveCount / Math.max(1, sq.initialCount) <= 0.65)) {
+        playerCmdInDanger = true;
+      }
+    }
+  }
+
+  const enemyBrokenPct = Math.round(((eInit - eStand) / Math.max(1, eInit)) * 100);
+  const holdPct = state.battle.holdDuration
+    ? Math.min(100, Math.round((state.time / state.battle.holdDuration) * 100))
+    : enemyBrokenPct;
+  state.progressPct = clamp(holdPct, 0, 100);
+
+  // Live Clash-style Star popups!
+  if (state.liveStars < 1 && state.progressPct >= 50) {
+    state.liveStars = 1;
+    state.pendingStarPopup = {
+      stars: 1,
+      label: state.battle.holdDuration ? 'HALFWAY HELD!' : '50% ENEMY BROKEN!',
+    };
+    state.audioEvents.push('star');
+  }
+  if (state.liveStars < 2 && (enemyCmdSlain || state.progressPct >= 75)) {
+    state.liveStars = 2;
+    state.pendingStarPopup = {
+      stars: 2,
+      label: enemyCmdSlain ? 'ENEMY COMMANDER SLAIN!' : 'VICTORY IN SIGHT!',
+    };
+    state.audioEvents.push('star');
+  }
+
+  // Heartbeat tension pulse during final 22s hold, commander danger, or nail-biter endgame!
+  const holdFinal20 = Boolean(state.battle.holdDuration && state.battle.holdDuration - state.time <= 22);
+  const pStandPct = (pStand / Math.max(1, pInit)) * 100;
+  state.heartbeatActive =
+    !state.paused &&
+    !state.outcome &&
+    (holdFinal20 || playerCmdInDanger || state.progressPct >= 70 || pStandPct <= 42);
+}
+
 function updateMomentumShare(state: SimState): void {
   let pPower = 0;
   let ePower = 0;
@@ -1400,6 +2784,17 @@ function updateMomentumShare(state: SimState): void {
 }
 
 function checkVictory(state: SimState): void {
+  if (state.waveMode) {
+    // In Wave Mode, victory is triggered when final wave clears in stepWaveDirector;
+    // defeat triggers when the Commander dies (via pendingDefeatTimer) or all squads gone + no gold.
+    if (state.wavePhase === 'deploy') return;
+    const livingPlayer = getLivingPlayerSquadCount(state);
+    if (livingPlayer === 0 && state.gold < 3 && state.pendingDefeatTimer === null) {
+      finalizeOutcome(state, 'enemy', false, false);
+    }
+    return;
+  }
+
   if (state.time < 5) return;
   let pStand = 0;
   let pInit = 0;
@@ -1435,7 +2830,13 @@ function checkVictory(state: SimState): void {
   }
 }
 
-function finalizeOutcome(state: SimState, winner: 'player' | 'enemy', conceded: boolean, heldTimer = false): void {
+function finalizeOutcome(
+  state: SimState,
+  winner: 'player' | 'enemy',
+  conceded: boolean,
+  heldTimer = false,
+  customSubtitle?: string,
+): void {
   recordReplayFrame(state);
   const echoPct = computeEchoPct(state);
   const beatsHit = state.beats.filter((b) => b.unlocked).length;
@@ -1474,16 +2875,116 @@ function finalizeOutcome(state: SimState, winner: 'player' | 'enemy', conceded: 
     title = 'Battle Conceded';
     subtitle = `Study how your dispositions compare against ${b.name} (${b.year}).`;
   } else {
-    title = b.defeatTitle;
-    subtitle = b.defeatSubtitle;
+    title = customSubtitle ? `${state.battle.playerCommander} Fallen` : b.defeatTitle;
+    subtitle = customSubtitle ?? b.defeatSubtitle;
     state.audioEvents.push('defeat');
+  }
+
+  // Compute 0–1000 Command Score & Medal Tier (+Challenge Mutator bonuses!)
+  const survivalRatio = playerAlive / Math.max(1, playerTotal);
+  const enemyLossRatio = (enemyTotal - enemyAlive) / Math.max(1, enemyTotal);
+  const mutatorBonus = (state.modifiers.noPause ? 85 : 0) + (state.modifiers.fogOfWar ? 85 : 0);
+  let totalFlanks = 0;
+  let totalRouts = 0;
+  for (const sq of state.squads) {
+    if (sq.side === 'player') {
+      totalFlanks += sq.flanksLanded;
+      totalRouts += sq.routsCaused;
+    }
+  }
+  let score: number;
+  let medal: MedalTier;
+  let nextGoalText: string;
+  let finalEchoPct = echoPct;
+
+  if (winner === 'player') {
+    if (state.waveMode) {
+      const clearPts = 380;
+      const survPts = Math.round(survivalRatio * 340);
+      const tacticPts = Math.min(180, totalFlanks * 12 + totalRouts * 18);
+      const tempoPts = Math.round(clamp(100 - Math.max(0, state.time - 80) * 0.8, 35, 100));
+      score = clamp(clearPts + survPts + tacticPts + tempoPts + mutatorBonus, 320, 1000);
+      finalEchoPct = Math.min(100, Math.round(score / 10));
+      title = score >= 850 ? b.victoryEchoTitle : b.victoryTitle;
+      subtitle = b.victorySubtitle;
+    } else {
+      const echoPts = Math.round(echoPct * 4.5);
+      const survPts = Math.round(survivalRatio * 350);
+      const tempoPts = b.holdDuration
+        ? Math.round(100 + enemyLossRatio * 100)
+        : Math.round(clamp(200 - Math.max(0, state.time - 55) * 1.15, 70, 200));
+      score = clamp(echoPts + survPts + tempoPts + mutatorBonus, 250, 1000);
+    }
+
+    if (score >= 860) {
+      medal = 'laurel';
+      nextGoalText = '👑 Masterpiece! You achieved the highest Commander’s Laurel tier.';
+    } else if (score >= 740) {
+      medal = 'gold';
+      nextGoalText = `Only ${Math.max(1, 860 - score)} pts from 👑 Commander’s Laurel — keep more troops alive & land rear flanks!`;
+    } else if (score >= 580) {
+      medal = 'silver';
+      nextGoalText = `Just ${Math.max(1, 740 - score)} pts shy of 🥇 Gold Medal — flank exposed enemies & protect your line!`;
+    } else {
+      medal = 'bronze';
+      nextGoalText = `Need ${Math.max(1, 580 - score)} more pts for 🥈 Silver Medal — counter waves & save your survivors!`;
+    }
+  } else {
+    const waveCredit = state.waveMode ? state.waveIndex * 115 : Math.round(echoPct * 2.4);
+    score = clamp(Math.round(waveCredit + enemyLossRatio * 150), 0, 390);
+    finalEchoPct = state.waveMode ? Math.min(99, Math.round((state.waveIndex / Math.max(1, state.waveTotal)) * 100)) : echoPct;
+    medal = 'none';
+    nextGoalText = conceded
+      ? 'Study the replay below, then retry to earn your first 🥉 Bronze Medal!'
+      : 'Keep your Commander safe behind Infantry, read the red arrows, and flank with Cavalry!';
+  }
+
+  // Crown the Squad of the Battle (MVP)!
+  let mvp: BattleMVP | null = null;
+  let bestMvpScore = -1;
+  for (const sq of state.squads) {
+    if (sq.side !== 'player') continue;
+    const pts = sq.kills * 12 + sq.routsCaused * 28 + sq.flanksLanded * 2 + (sq.aliveCount > 0 ? 8 : 0);
+    if (pts > bestMvpScore) {
+      bestMvpScore = pts;
+      const feats: string[] = [];
+      if (sq.kills > 0) feats.push(`${sq.kills} enemy soldier${sq.kills === 1 ? '' : 's'} felled`);
+      if (sq.routsCaused > 0) feats.push(`shattered ${sq.routsCaused} enemy squad${sq.routsCaused === 1 ? '' : 's'}`);
+      if (sq.flanksLanded >= 3) feats.push(`${sq.flanksLanded} flanking strikes`);
+      if (feats.length === 0) feats.push('held steady under pressure');
+      mvp = {
+        squadId: sq.id,
+        name: sq.def.name,
+        portraitKey: sq.def.portraitKey,
+        kills: sq.kills,
+        flanksLanded: sq.flanksLanded,
+        routsCaused: sq.routsCaused,
+        aliveCount: sq.aliveCount,
+        initialCount: sq.initialCount,
+        citation: feats.join(' · '),
+      };
+    }
+  }
+
+  if (winner === 'player') {
+    const finalStars = score >= 740 ? 3 : 2;
+    if (finalStars > state.liveStars) {
+      state.liveStars = finalStars;
+      state.pendingStarPopup = {
+        stars: finalStars,
+        label: finalStars === 3 ? 'MASTER VICTORY!' : 'VICTORY!',
+      };
+    }
   }
 
   state.outcome = {
     winner,
     title,
     subtitle,
-    echoPct,
+    echoPct: finalEchoPct,
+    score,
+    medal,
+    nextGoalText,
     beatsHit,
     beatsTotal,
     time: state.time,
@@ -1493,6 +2994,11 @@ function finalizeOutcome(state: SimState, winner: 'player' | 'enemy', conceded: 
     enemyTotal,
     conceded,
     heldTimer,
+    flipped: state.modifiers.flipped,
+    noPause: state.modifiers.noPause,
+    fogOfWar: state.modifiers.fogOfWar,
+    mvp,
+    chronicle: state.chronicle.slice(0, 6),
   };
   state.paused = true;
 }

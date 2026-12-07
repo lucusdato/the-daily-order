@@ -49,26 +49,30 @@ function buildThermopylaeProps(): PropDef[] {
     });
   }
 
-  // Mt. Kallidromos boulders, cypress & olive groves (leaving the Anopaea goat path cleanly open!)
+  // Mt. Kallidromos boulders, cypress & olive groves — keeping clear sightlines over both the Middle Gate and the Anopaea Goat Path!
   const rand = (s: number) => {
     const v = Math.sin(s * 91.7 + 157.3) * 43758.5453;
     return v - Math.floor(v);
   };
   let seed = 3;
-  for (let y = 515; y <= 880; y += 64) {
-    for (let x = 60; x <= 1180; x += 84) {
+  for (let y = 555; y <= 885; y += 78) {
+    for (let x = 65; x <= 1175; x += 96) {
       seed++;
-      const jx = x + (rand(seed) - 0.5) * 32;
-      const jy = y + (rand(seed + 11) - 0.5) * 26;
-      if (jy < thermopylaeCliffY(jx) + 26) continue;
-      if (nearestGoatPathPoint(fakeBattle, jx, jy).d < 64) continue;
+      const jx = x + (rand(seed) - 0.5) * 28;
+      const jy = y + (rand(seed + 11) - 0.5) * 22;
+      // Leave generous clear sightline south of the coastal pass so trees never obscure the Middle Gate!
+      if (jy < thermopylaeCliffY(jx) + 64) continue;
+      // Leave wide unobstructed corridor along the Anopaea Goat Path (especially on its foreground/southern side)
+      const nearPath = nearestGoatPathPoint(fakeBattle, jx, jy);
+      if (nearPath.d < 92) continue;
+      if (jy > nearPath.cy && jy - nearPath.cy < 118 && Math.abs(jx - nearPath.cx) < 72) continue;
       const r = rand(seed + 29);
-      const spriteKey = r < 0.52 ? 'rock' : r < 0.78 ? 'cypress' : 'olive-1';
+      const spriteKey = r < 0.62 ? 'rock' : r < 0.84 ? 'olive-1' : 'cypress';
       props.push({
         spriteKey,
         x: jx,
         y: jy,
-        scale: spriteKey === 'rock' ? 0.48 + rand(seed + 7) * 0.22 : 0.42 + rand(seed + 17) * 0.14,
+        scale: spriteKey === 'rock' ? 0.36 + rand(seed + 7) * 0.16 : 0.32 + rand(seed + 17) * 0.12,
         flip: rand(seed + 41) > 0.5,
       });
     }
@@ -205,7 +209,7 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'phalanx',
       spriteKey: 'g-spartan',
       portraitKey: 'g-spartan',
-      count: 16,
+      count: 8,
       x: 618,
       y: 350,
       facing: Math.PI,
@@ -222,7 +226,7 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'phalanx',
       spriteKey: 'g-spartan',
       portraitKey: 'g-spartan',
-      count: 16,
+      count: 8,
       x: 618,
       y: 416,
       facing: Math.PI,
@@ -239,7 +243,7 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'phalanx',
       spriteKey: 'g-ally',
       portraitKey: 'g-ally',
-      count: 16,
+      count: 8,
       x: 724,
       y: 384,
       facing: Math.PI,
@@ -256,7 +260,7 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'phalanx',
       spriteKey: 'g-ally',
       portraitKey: 'g-ally',
-      count: 14,
+      count: 7,
       x: 806,
       y: 344,
       facing: Math.PI,
@@ -273,7 +277,7 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'phalanx',
       spriteKey: 'g-ally',
       portraitKey: 'g-ally',
-      count: 14,
+      count: 7,
       x: 806,
       y: 432,
       facing: Math.PI,
@@ -290,13 +294,13 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'phalanx',
       spriteKey: 'g-ally',
       portraitKey: 'g-phocian',
-      count: 12,
+      count: 6,
       x: 642,
       y: 778,
       facing: Math.PI,
       formation: 'line',
       defaultGroup: 4,
-      statsOverride: { maxHp: 132, attack: 14.5, armor: 7.5, speed: 68, moraleMax: 110, missileBlock: 0.45 },
+      statsOverride: { maxHp: 112, attack: 13.5, armor: 6.5, speed: 68, moraleMax: 95, missileBlock: 0.42 },
     },
     {
       id: 'g_leonidas',
@@ -307,7 +311,7 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'commander',
       spriteKey: 'g-cmd',
       portraitKey: 'g-cmd',
-      count: 6,
+      count: 4,
       x: 678,
       y: 384,
       facing: Math.PI,
@@ -326,7 +330,7 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'light_inf',
       spriteKey: 'p-mede',
       portraitKey: 'p-mede',
-      count: 22,
+      count: 11,
       x: 375,
       y: 342,
       facing: 0,
@@ -343,7 +347,7 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'light_inf',
       spriteKey: 'p-mede',
       portraitKey: 'p-mede',
-      count: 22,
+      count: 11,
       x: 375,
       y: 428,
       facing: 0,
@@ -360,7 +364,7 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'archer',
       spriteKey: 'p-arch',
       portraitKey: 'p-arch',
-      count: 16,
+      count: 8,
       x: 270,
       y: 388,
       facing: 0,
@@ -377,7 +381,7 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'light_inf',
       spriteKey: 'p-mede',
       portraitKey: 'p-mede',
-      count: 22,
+      count: 11,
       x: 205,
       y: 325,
       facing: 0,
@@ -394,7 +398,7 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'light_inf',
       spriteKey: 'p-mede',
       portraitKey: 'p-mede',
-      count: 22,
+      count: 11,
       x: 205,
       y: 446,
       facing: 0,
@@ -411,13 +415,13 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'heavy_inf',
       spriteKey: 'p-immortal',
       portraitKey: 'p-immortal',
-      count: 18,
+      count: 10,
       x: 132,
       y: 356,
       facing: 0,
       formation: 'deep',
       aiRole: 'per_imm_front',
-      statsOverride: { maxHp: 175, attack: 21, armor: 8.5, speed: 68, moraleMax: 138, spriteScale: 44 },
+      statsOverride: { maxHp: 185, attack: 23, armor: 9, speed: 68, moraleMax: 145, spriteScale: 48 },
     },
     {
       id: 'p_imm_path',
@@ -428,13 +432,13 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'heavy_inf',
       spriteKey: 'p-immortal',
       portraitKey: 'p-immortal',
-      count: 19,
+      count: 11,
       x: 186,
       y: 536,
       facing: 0.7,
       formation: 'line',
       aiRole: 'per_imm_path',
-      statsOverride: { maxHp: 165, attack: 19.5, armor: 8, speed: 78, moraleMax: 132, spriteScale: 44 },
+      statsOverride: { maxHp: 182, attack: 21.5, armor: 8.5, speed: 82, moraleMax: 142, spriteScale: 48 },
     },
     {
       id: 'p_xerxes',
@@ -445,7 +449,7 @@ export const THERMOPYLAE_BATTLE: BattleDef = {
       archetype: 'commander',
       spriteKey: 'p-cmd',
       portraitKey: 'p-cmd',
-      count: 6,
+      count: 4,
       x: 92,
       y: 428,
       facing: 0,

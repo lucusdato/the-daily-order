@@ -10,8 +10,12 @@
     "prep-assets": "node tools/prep-assets.mjs"
   },
   "devDependencies": {
+    "@types/three": "^0.187.0",
     "sharp": "^0.34.1",
     "typescript": "^5.8.2",
     "vite": "^6.2.0"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
   }
 }

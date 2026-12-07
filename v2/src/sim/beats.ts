@@ -6,7 +6,7 @@ function getSquad(state: SimState, id: string): SquadState | undefined {
 
 function isBrokenOrGone(sq: SquadState | undefined): boolean {
   if (!sq) return true;
-  return sq.routing || sq.exited || sq.aliveCount <= Math.max(2, sq.initialCount * 0.25);
+  return sq.routing || sq.exited || sq.aliveCount <= Math.max(1, Math.floor(sq.initialCount * 0.25));
 }
 
 function setProgress(state: SimState, id: string, value: number): void {
@@ -26,6 +26,17 @@ function unlockBeat(state: SimState, id: string): void {
   state.pendingBeatToast = b.def;
   state.audioEvents.push('beat');
 
+  // Record in Battle Chronicle + trigger dramatic slow-mo on the final Historical Beat!
+  state.chronicle.push({
+    time: state.time,
+    icon: '★',
+    text: `Unlocked "${b.def.title}" — ${b.def.desc}`,
+  });
+  if (state.beats.every((x) => x.unlocked)) {
+    state.slowMoTimer = Math.max(state.slowMoTimer, 0.95);
+    state.slowMoScale = 0.38;
+  }
+
   state.logs.push({
     time: state.time,
     text: `★ HISTORICAL BEAT: ${b.def.title} — ${b.def.desc} (+${b.def.momentumBoost} Momentum)`,
@@ -41,7 +52,14 @@ function unlockBeat(state: SimState, id: string): void {
 }
 
 export function evaluateBeats(state: SimState, dt: number): void {
+  if (state.battle.id.endsWith('_flip')) {
+    evaluateFlippedBeats(state);
+    return;
+  }
   switch (state.battle.id) {
+    case 'cannae_tutorial':
+      evaluateTutorialBeats(state, dt);
+      break;
     case 'agincourt':
       evaluateAgincourtBeats(state, dt);
       break;
@@ -54,6 +72,72 @@ export function evaluateBeats(state: SimState, dt: number): void {
   }
 }
 
+function evaluateFlippedBeats(state: SimState): void {
+  const baseId = state.battle.id.replace(/_flip$/, '');
+  if (baseId === 'cannae') {
+    const gauls = ['c_g1', 'c_g2', 'c_g3'].map((id) => getSquad(state, id));
+    const gBroken = gauls.filter((g) => isBrokenOrGone(g)).length;
+    setProgress(state, 'flip_can_center', gBroken / 2);
+    if (gBroken >= 2) unlockBeat(state, 'flip_can_center');
+
+    const afrBroken = (isBrokenOrGone(getSquad(state, 'c_afr_l')) ? 1 : 0) + (isBrokenOrGone(getSquad(state, 'c_afr_r')) ? 1 : 0);
+    setProgress(state, 'flip_can_afr', afrBroken);
+    if (afrBroken >= 1) unlockBeat(state, 'flip_can_afr');
+
+    const hc = getSquad(state, 'c_hcav');
+    const han = getSquad(state, 'c_hannibal');
+    if (isBrokenOrGone(hc) || isBrokenOrGone(han)) unlockBeat(state, 'flip_can_hannibal');
+  } else if (baseId === 'agincourt') {
+    const xbow = getSquad(state, 'f_xbow');
+    if (xbow) {
+      const fired = xbow.stats.ammo - xbow.ammo;
+      const moved = xbow.y > xbow.startY + 60;
+      setProgress(state, 'flip_ag_xbow', Math.max(moved ? 0.5 : 0, fired / 2));
+      if (moved && fired >= 1) unlockBeat(state, 'flip_ag_xbow');
+    }
+    const archBroken = ['e_arch_l', 'e_arch_r', 'e_arch_cl', 'e_arch_cr'].filter((id) => isBrokenOrGone(getSquad(state, id))).length;
+    setProgress(state, 'flip_ag_arch', archBroken / 2);
+    if (archBroken >= 2) unlockBeat(state, 'flip_ag_arch');
+
+    const maaBroken = ['e_maa_l', 'e_maa_r'].filter((id) => isBrokenOrGone(getSquad(state, id))).length;
+    if (maaBroken >= 2 || isBrokenOrGone(getSquad(state, 'e_henry'))) unlockBeat(state, 'flip_ag_henry');
+  } else if (baseId === 'thermopylae') {
+    const phoc = getSquad(state, 'g_phocians');
+    if (phoc) {
+      setProgress(state, 'flip_th_path', 1 - phoc.aliveCount / Math.max(1, phoc.initialCount));
+      if (isBrokenOrGone(phoc)) unlockBeat(state, 'flip_th_path');
+    }
+    const gateGreeks = ['g_spartan_1', 'g_spartan_2', 'g_thespians'].map((id) => getSquad(state, id));
+    if (gateGreeks.some((g) => g && (g.flanked || g.rearHit || g.surrounded))) {
+      unlockBeat(state, 'flip_th_rear');
+    }
+    const spBroken = ['g_spartan_1', 'g_spartan_2'].filter((id) => isBrokenOrGone(getSquad(state, id))).length;
+    setProgress(state, 'flip_th_spartans', spBroken / 2);
+    if (spBroken >= 2 || isBrokenOrGone(getSquad(state, 'g_leonidas'))) unlockBeat(state, 'flip_th_spartans');
+  }
+}
+
+function evaluateTutorialBeats(state: SimState, dt: number): void {
+  const rcav = getSquad(state, 't_rcav');
+  if (rcav) {
+    const hurt = 1 - rcav.aliveCount / Math.max(1, rcav.initialCount);
+    setProgress(state, 'tut_win_cav', hurt * 1.2);
+    if (isBrokenOrGone(rcav)) unlockBeat(state, 'tut_win_cav');
+  }
+  const gauls = getSquad(state, 't_gauls');
+  if (gauls && gauls.order === 'yield' && !gauls.routing) {
+    gauls.yieldTimer += dt;
+    setProgress(state, 'tut_yield', gauls.yieldTimer / 2);
+    if (gauls.yieldTimer >= 1.5) unlockBeat(state, 'tut_yield');
+  }
+  const rleg = getSquad(state, 't_rleg');
+  if (rleg) {
+    if (rleg.flanked || rleg.rearHit || rleg.surrounded) {
+      unlockBeat(state, 'tut_flank');
+    }
+  }
+}
+
 // ==================== CANNAE (216 BC) ====================
 function evaluateCannaeBeats(state: SimState, dt: number): void {
   // 1. Win the River Lane
@@ -63,7 +147,7 @@ function evaluateCannaeBeats(state: SimState, dt: number): void {
     const hurt = 1 - rCavL.aliveCount / Math.max(1, rCavL.initialCount);
     const moraleDrop = 1 - rCavL.morale / Math.max(1, rCavL.stats.moraleMax);
     setProgress(state, 'beat_river_cav', Math.max(hurt * 1.2, moraleDrop * 1.1));
-    if (isBrokenOrGone(rCavL) && (isBrokenOrGone(rPaullus) || (rPaullus?.aliveCount ?? 0) <= 4 || rCavL.routing)) {
+    if (isBrokenOrGone(rCavL) && (isBrokenOrGone(rPaullus) || (rPaullus?.aliveCount ?? 0) <= 2 || rCavL.routing)) {
       unlockBeat(state, 'beat_river_cav');
     }
   }
@@ -76,7 +160,7 @@ function evaluateCannaeBeats(state: SimState, dt: number): void {
     .map((id) => getSquad(state, id))
     .filter((s): s is SquadState => Boolean(s));
 
-  const standingGauls = gauls.filter((g) => !g.routing && g.aliveCount > 4);
+  const standingGauls = gauls.filter((g) => !g.routing && g.aliveCount > 2);
   const avgGaulYield = gauls.reduce((acc, g) => acc + Math.max(0, g.y - g.startY), 0) / Math.max(1, gauls.length);
   const maxLegionY = legions.reduce((m, l) => Math.max(m, l.y), 0);
 
@@ -147,7 +231,7 @@ function evaluateCannaeBeats(state: SimState, dt: number): void {
       s.side === 'player' &&
       s.stats.isMounted &&
       !s.routing &&
-      s.aliveCount >= 4 &&
+      s.aliveCount >= 2 &&
       allLegions.some(
         (l) => !l.routing && Math.hypot(s.x - l.x, s.y - l.y) < 115 && s.y < l.y - 24 && Math.abs(s.x - l.x) < 170,
       ),
@@ -233,7 +317,7 @@ function evaluateThermopylaeBeats(state: SimState, dt: number): void {
     (s) =>
       s.side === 'player' &&
       !s.routing &&
-      s.aliveCount >= 6 &&
+      s.aliveCount >= 3 &&
       s.x >= 565 &&
       s.x <= 700 &&
       s.y < 490 &&

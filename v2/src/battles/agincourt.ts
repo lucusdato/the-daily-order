@@ -19,32 +19,32 @@ function buildWoodProps(): PropDef[] {
     return v - Math.floor(v);
   };
   let seed = 1;
-  for (let y = 105; y <= 795; y += 54) {
+  for (let y = 110; y <= 795; y += 64) {
     const lx = agincourtLeftWood(y);
-    for (let x = 35; x < lx - 14; x += 62) {
+    for (let x = 35; x < lx - 36; x += 68) {
       seed++;
-      const jx = x + (rand(seed) - 0.5) * 26;
-      const jy = y + (rand(seed + 19) - 0.5) * 24;
-      if (jx > agincourtLeftWood(jy) - 10) continue;
+      const jx = x + (rand(seed) - 0.5) * 24;
+      const jy = y + (rand(seed + 19) - 0.5) * 22;
+      if (jx > agincourtLeftWood(jy) - 32) continue;
       props.push({
         spriteKey: rand(seed + 7) > 0.36 ? 'oak-1' : 'oak-2',
         x: jx,
         y: jy,
-        scale: 0.42 + rand(seed + 31) * 0.16,
+        scale: 0.38 + rand(seed + 31) * 0.14,
         flip: rand(seed + 53) > 0.5,
       });
     }
     const rx = agincourtRightWood(y);
-    for (let x = rx + 18; x <= 1165; x += 62) {
+    for (let x = rx + 40; x <= 1165; x += 68) {
       seed++;
-      const jx = x + (rand(seed) - 0.5) * 26;
-      const jy = y + (rand(seed + 13) - 0.5) * 24;
-      if (jx < agincourtRightWood(jy) + 10) continue;
+      const jx = x + (rand(seed) - 0.5) * 24;
+      const jy = y + (rand(seed + 13) - 0.5) * 22;
+      if (jx < agincourtRightWood(jy) + 32) continue;
       props.push({
         spriteKey: rand(seed + 5) > 0.38 ? 'oak-1' : 'oak-2',
         x: jx,
         y: jy,
-        scale: 0.42 + rand(seed + 41) * 0.16,
+        scale: 0.38 + rand(seed + 41) * 0.14,
         flip: rand(seed + 61) > 0.5,
       });
     }
@@ -191,7 +191,7 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'archer',
       spriteKey: 'e-arch',
       portraitKey: 'e-arch',
-      count: 16,
+      count: 8,
       x: 416,
       y: 722,
       facing: -Math.PI / 2,
@@ -208,7 +208,7 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'archer',
       spriteKey: 'e-arch',
       portraitKey: 'e-arch',
-      count: 16,
+      count: 8,
       x: 784,
       y: 722,
       facing: -Math.PI / 2,
@@ -225,7 +225,7 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'archer',
       spriteKey: 'e-arch',
       portraitKey: 'e-arch',
-      count: 12,
+      count: 7,
       x: 500,
       y: 730,
       facing: -Math.PI / 2,
@@ -242,7 +242,7 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'archer',
       spriteKey: 'e-arch',
       portraitKey: 'e-arch',
-      count: 12,
+      count: 7,
       x: 700,
       y: 730,
       facing: -Math.PI / 2,
@@ -259,7 +259,7 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'heavy_inf',
       spriteKey: 'e-maa',
       portraitKey: 'e-maa',
-      count: 14,
+      count: 8,
       x: 562,
       y: 748,
       facing: -Math.PI / 2,
@@ -276,7 +276,7 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'heavy_inf',
       spriteKey: 'e-maa',
       portraitKey: 'e-maa',
-      count: 14,
+      count: 8,
       x: 638,
       y: 748,
       facing: -Math.PI / 2,
@@ -293,7 +293,7 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'light_inf',
       spriteKey: 'e-maa',
       portraitKey: 'e-guard',
-      count: 8,
+      count: 6,
       x: 600,
       y: 836,
       facing: -Math.PI / 2,
@@ -310,7 +310,7 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'commander',
       spriteKey: 'e-cmd',
       portraitKey: 'e-cmd',
-      count: 6,
+      count: 4,
       x: 600,
       y: 784,
       facing: -Math.PI / 2,
@@ -329,13 +329,13 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'heavy_cav',
       spriteKey: 'f-cav',
       portraitKey: 'f-cav',
-      count: 11,
+      count: 7,
       x: 332,
       y: 288,
       facing: Math.PI / 2,
       formation: 'line',
       aiRole: 'fr_cav_l',
-      statsOverride: { maxHp: 168, attack: 22, armor: 7.5, moraleMax: 122, chargeBonus: 28, spriteScale: 54 },
+      statsOverride: { maxHp: 185, attack: 24, armor: 8, moraleMax: 128, chargeBonus: 34, spriteScale: 58 },
     },
     {
       id: 'f_cav_r',
@@ -346,13 +346,13 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'heavy_cav',
       spriteKey: 'f-cav',
       portraitKey: 'f-cav',
-      count: 11,
+      count: 7,
       x: 868,
       y: 288,
       facing: Math.PI / 2,
       formation: 'line',
       aiRole: 'fr_cav_r',
-      statsOverride: { maxHp: 168, attack: 22, armor: 7.5, moraleMax: 122, chargeBonus: 28, spriteScale: 54 },
+      statsOverride: { maxHp: 185, attack: 24, armor: 8, moraleMax: 128, chargeBonus: 34, spriteScale: 58 },
     },
     {
       id: 'f_van_l',
@@ -363,7 +363,7 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'heavy_inf',
       spriteKey: 'f-hvy',
       portraitKey: 'f-hvy',
-      count: 20,
+      count: 10,
       x: 505,
       y: 280,
       facing: Math.PI / 2,
@@ -380,7 +380,7 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'heavy_inf',
       spriteKey: 'f-hvy',
       portraitKey: 'f-hvy',
-      count: 20,
+      count: 10,
       x: 695,
       y: 280,
       facing: Math.PI / 2,
@@ -397,13 +397,13 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'commander',
       spriteKey: 'f-cmd',
       portraitKey: 'f-cmd',
-      count: 6,
+      count: 5,
       x: 600,
       y: 256,
       facing: Math.PI / 2,
       formation: 'line',
       aiRole: 'fr_cmd',
-      statsOverride: { maxHp: 165, armor: 9, moraleMax: 120, spriteScale: 52 },
+      statsOverride: { maxHp: 195, armor: 9.5, moraleMax: 132, spriteScale: 56 },
     },
     {
       id: 'f_main_l',
@@ -414,7 +414,7 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'heavy_inf',
       spriteKey: 'f-hvy',
       portraitKey: 'f-hvy',
-      count: 18,
+      count: 9,
       x: 520,
       y: 186,
       facing: Math.PI / 2,
@@ -431,7 +431,7 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'heavy_inf',
       spriteKey: 'f-hvy',
       portraitKey: 'f-hvy',
-      count: 18,
+      count: 9,
       x: 680,
       y: 186,
       facing: Math.PI / 2,
@@ -448,7 +448,7 @@ export const AGINCOURT_BATTLE: BattleDef = {
       archetype: 'archer',
       spriteKey: 'f-xbow',
       portraitKey: 'f-xbow',
-      count: 12,
+      count: 7,
       x: 600,
       y: 118,
       facing: Math.PI / 2,

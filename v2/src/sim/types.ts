@@ -23,7 +23,7 @@ export type OrderType =
 
 export type MoraleLabel = 'Steadfast' | 'Firm' | 'Shaken' | 'Wavering' | 'Routing';
 
-export type CameraPreset = 'command' | 'overview' | 'commander';
+export type CameraPreset = 'command' | 'overview' | 'commander' | 'topdown';
 
 export interface Vec2 {
   x: number;
@@ -221,6 +221,8 @@ export interface SoldierState {
   attackCd: number;
   lungeTimer: number;     // >0 during attack strike animation
   hitFlash: number;       // >0 when struck
+  recoilX: number;        // brief knockback offset on hit
+  recoilY: number;
   stridePhase: number;
   targetSoldierId: number | null;
 }
@@ -262,11 +264,15 @@ export interface SquadState {
   aliveCount: number;
   initialCount: number;
   kills: number;
+  flanksLanded: number;
+  routsCaused: number;
   yieldTimer: number;     // seconds spent yielding while engaged (for beats)
   engagedTimer: number;   // total seconds spent in melee (for rotation beats)
   soldiers: SoldierState[];
   reloadTimer: number;
   rallyBoostTimer: number;
+  chargeOrderTimer: number;   // >0 when boosted by Sound the Charge / Spring the Trap order
+  shieldWallTimer: number;    // >0 when braced by Phalanx Othismos shield-wall order
   startY: number;
   startX: number;
 }
@@ -336,6 +342,8 @@ export interface ReplayFrame {
   playerMomentum: number;
 }
 
+export type MedalTier = 'none' | 'bronze' | 'silver' | 'gold' | 'laurel';
+
 export type BattleOutcome =
   | null
   | {
@@ -343,6 +351,9 @@ export type BattleOutcome =
       title: string;
       subtitle: string;
       echoPct: number;
+      score: number;
+      medal: MedalTier;
+      nextGoalText: string;
       beatsHit: number;
       beatsTotal: number;
       time: number;
@@ -352,10 +363,177 @@ export type BattleOutcome =
       enemyTotal: number;
       conceded?: boolean;
       heldTimer?: boolean;
+      flipped?: boolean;
+      noPause?: boolean;
+      fogOfWar?: boolean;
+      mvp?: BattleMVP | null;
+      chronicle?: ChronicleEntry[];
     };
+
+export interface UnitBark {
+  id: number;
+  squadId: string;
+  side: Side;
+  text: string;
+  age: number;
+  maxLife: number;
+}
+
+export interface ChronicleEntry {
+  time: number;
+  icon: string;
+  text: string;
+}
+
+export interface BattleModifiers {
+  flipped: boolean;
+  noPause: boolean;
+  fogOfWar: boolean;
+}
+
+export interface BattleMVP {
+  squadId: string;
+  name: string;
+  portraitKey: string;
+  kills: number;
+  flanksLanded: number;
+  routsCaused: number;
+  aliveCount: number;
+  initialCount: number;
+  citation: string;
+}
+
+export interface CombatSlash {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  kind: 'sword' | 'spear' | 'cav' | 'block';
+  color: string;
+  age: number;
+  duration: number;
+}
+
+export interface TacticalAlert {
+  id: string;
+  kind: 'king' | 'danger' | 'warn' | 'good';
+  title: string;
+  detail: string;
+  x: number;
+  y: number;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export type FieldOrderId = 'charge' | 'signature' | 'rally';
+
+export type WarbandCardId = 'infantry' | 'ranged' | 'cavalry' | 'signature';
+
+export type DoctrineId = 'iron_wall' | 'flank_master' | 'eagle_eye' | 'war_chest';
+
+export interface DoctrineDef {
+  id: DoctrineId;
+  name: string;
+  shortName: string;
+  icon: string;
+  desc: string;
+}
+
+export interface WarbandCardDef {
+  id: WarbandCardId;
+  roleLabel: string;        // Universal role: 'Infantry' | 'Ranged' | 'Cavalry' | Signature name
+  historicalName: string;   // Battle-specific flavor: e.g. 'Libyan Foot', 'Longbowmen', 'Spartan 300'
+  icon: string;             // Universal icon: '🛡' | '🏹' | '🐎' | '⚑' | '🪵'
+  cost: number;             // Gold cost (2..4)
+  counterTag: string;       // Crisp 2-3 word hint: 'Holds Line' | 'Melts Armor' | '2.4× Rear'
+  portraitKey: string;
+  kind: 'squad' | 'signature';
+  // For troop cards:
+  archetype?: Archetype;
+  spriteKey?: string;
+  count?: number;
+  formation?: Formation;
+  statsOverride?: Partial<UnitStats>;
+  // For signature cards:
+  signatureKind?: 'pincer' | 'stakes' | 'phalanx' | 'volley';
+  needsTarget?: boolean;
+  radius?: number;
+}
+
+export interface IntentArrowDef {
+  pts: Array<[number, number]>;
+  label: string;
+  kind?: 'attack' | 'danger' | 'hint';
+}
+
+export interface TacticalCalloutDef {
+  x: number;
+  y: number;
+  icon: string;
+  label: string;
+  kind?: 'good' | 'warn';
+}
+
+export interface WaveDef {
+  waveNumber: number;
+  title: string;
+  subtitle: string;
+  clearBonusGold: number;
+  intentArrows: IntentArrowDef[];
+  enemies: SquadDef[];
+}
+
+export interface DeployZoneDef {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  defaultFacing: number;
+}
+
+export interface WaveBattleConfig {
+  goalLine: string;
+  startingGold: number;
+  maxGold: number;
+  goldPerSec: number;
+  maxPlayerSquads: number;
+  deployZone: DeployZoneDef;
+  callouts: TacticalCalloutDef[];
+  commanderSquad: SquadDef;
+  deck: [WarbandCardDef, WarbandCardDef, WarbandCardDef, WarbandCardDef];
+  waves: WaveDef[];
+}
+
+export interface FieldOrderState {
+  id: FieldOrderId;
+  name: string;
+  shortName: string;
+  icon: string;
+  desc: string;
+  charges: number;
+  maxCharges: number;
+  cooldown: number;
+  maxCooldown: number;
+  needsTarget: boolean;
+  radius: number;
+}
+
+export interface ActiveFieldEffect {
+  id: number;
+  kind: 'charge' | 'volley' | 'shield_wall' | 'spring_trap';
+  x: number;
+  y: number;
+  radius: number;
+  age: number;
+  duration: number;
+}
 
 export interface SimState {
   battle: BattleDef;
+  baseBattleId: string;
+  modifiers: BattleModifiers;
+  /** True before the player issues their first order (Clash-style Live Scout Phase!) */
+  scouting: boolean;
   time: number;
   paused: boolean;
   speed: number;
@@ -364,6 +542,19 @@ export interface SimState {
   stakes: StakeLine[];
   projectiles: Projectile[];
   particles: Particle[];
+  slashes: CombatSlash[];
+  barks: UnitBark[];
+  chronicle: ChronicleEntry[];
+  alerts: TacticalAlert[];
+  fieldOrders: FieldOrderState[];
+  fieldEffects: ActiveFieldEffect[];
+  /** Live 0..3 star milestones earned during battle (1=50% progress, 2=victory/king slain, 3=mastery) */
+  liveStars: number;
+  pendingStarPopup: { stars: number; label: string } | null;
+  /** Live 0..100 enemy broken % (or hold completion % on endurance battles) */
+  progressPct: number;
+  /** True during final-20s hold tension, king danger, or nail-biter finish */
+  heartbeatActive: boolean;
   logs: LogEntry[];
   beats: BeatRuntime[];
   momentumBonus: number;      // earned from beats, 0..25+
@@ -373,10 +564,35 @@ export interface SimState {
   replay: ReplayFrame[];
   lastReplayTime: number;
   outcome: BattleOutcome;
+  /** Dramatic 2.2s beat after King/Commander dies before debrief opens */
+  pendingDefeatTimer: number | null;
+  pendingDefeatReason: string | null;
+  /** Brief cinematic micro slow-mo on clutch moments (commander slain, charge rout, 5th beat) */
+  slowMoTimer: number;
+  slowMoScale: number;
   aiPhase: number;
   pendingBeatToast: BeatDef | null;
-  audioEvents: Array<'clash' | 'sling' | 'arrow' | 'stakes' | 'charge' | 'beat' | 'rally' | 'rout_enemy' | 'rout_player' | 'victory' | 'defeat'>;
+  /** Queued screen-shake intensity consumed each frame by camera */
+  cameraShake: number;
+  audioEvents: Array<'clash' | 'sling' | 'arrow' | 'stakes' | 'charge' | 'beat' | 'rally' | 'rout_enemy' | 'rout_player' | 'victory' | 'defeat' | 'star'>;
   orderFeedbacks: Array<{ x: number; y: number; color: string; age: number; kind: 'move' | 'attack' | 'yield' }>;
   /** Flexible per-battle state flags (e.g. Thermopylae wave announcements, Agincourt volley triggers) */
   flags: Record<string, number>;
+
+  // ==================== WAVE / CLASH WARBAND STATE ====================
+  waveMode: boolean;
+  waveConfig: WaveBattleConfig;
+  doctrineId: DoctrineId;
+  gold: number;
+  maxGold: number;
+  goldRate: number;
+  maxPlayerSquads: number;
+  waveIndex: number;          // 0-based active or upcoming wave index
+  waveTotal: number;
+  wavePhase: 'deploy' | 'fighting' | 'intermission';
+  waveTimer: number;          // countdown during intermission
+  totalWaveEnemiesInit: number;
+  totalWaveEnemiesDefeated: number;
+  /** Auto tactical slow-mo when tapping a living squad to think & aim an order */
+  tacticalSlowMoTimer: number;
 }

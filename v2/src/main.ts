@@ -1,746 +1,654 @@
-import './styles.css';
-import { getBattleById, getTodaysDailyBattle } from './battles/registry.ts';
+import './royale.css';
+import { ARENAS, getArenaById, getTodaysArena } from './royale/arenas.ts';
 import {
-  FIXED_DT,
-  concedeBattle,
-  createSimState,
-  issueAttackOrder,
-  issueHoldOrder,
-  issueKiteOrder,
-  issueLineDragOrder,
-  issueMoveOrder,
-  issuePlantStakesOrder,
-  issueYieldOrder,
-  setFormation,
-  stepSim,
-  triggerRallyHorn,
-} from './sim/engine.ts';
-import type { BattleDef, Formation, SimState, SquadState } from './sim/types.ts';
-import { createEmptyAssets, loadGameAssets } from './render/assets.ts';
-import type { GameAssets } from './render/assets.ts';
-import { IsoCamera } from './render/camera.ts';
-import { renderBattlefield } from './render/renderer.ts';
-import { minimapToWorld, renderMinimap } from './render/minimap.ts';
+  ROYALE_DT,
+  activateCommanderPower,
+  createRoyaleState,
+  getCardDef,
+  isPointInPlayerDeploy,
+  playPlayerCard,
+  stepRoyaleSim,
+} from './royale/engine.ts';
+import { RoyaleScene3D } from './royale/scene3d.ts';
+import type { SceneDeployPreview } from './royale/scene3d.ts';
+import { renderHudOverlay } from './royale/hudOverlay.ts';
+import {
+  ICON_ARENAS,
+  ICON_BOLT,
+  ICON_COIN,
+  ICON_MEDAL,
+  ICON_PAUSE,
+  ICON_PLAY,
+  ICON_RESTART,
+  ICON_SCROLL,
+  ICON_SHARE,
+  ICON_SOUND_OFF,
+  ICON_SOUND_ON,
+  ICON_STAR_EMPTY,
+  ICON_STAR_FILLED,
+  getPowerIconSvg,
+} from './ui/icons.ts';
+import type { ArenaDef, RoyaleState } from './royale/types.ts';
 import { BattleAudio } from './audio/synth.ts';
-import { GameHUD } from './ui/hud.ts';
 
-const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
-const ctx = canvas.getContext('2d')!;
-const miniCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
-const miniCtx = miniCanvas.getContext('2d')!;
+function el<T extends HTMLElement>(id: string): T {
+  return document.getElementById(id) as T;
+}
 
-const camera = new IsoCamera();
+const stageEl = el<HTMLElement>('r-stage');
+const canvas = el<HTMLCanvasElement>('royale-canvas');
+const hudCanvas = el<HTMLCanvasElement>('royale-hud-canvas');
+const hudCtx = hudCanvas.getContext('2d')!;
+const scene3d = new RoyaleScene3D(canvas);
 const audio = new BattleAudio();
 
-function resolveInitialBattle(): BattleDef {
+// Populate crisp custom SVG chrome icons (Zero OS emojis!)
+el('ico-arenas').innerHTML = ICON_ARENAS;
+el('ico-mute').innerHTML = ICON_SOUND_ON;
+el('ico-crown-p').innerHTML = ICON_STAR_FILLED;
+el('ico-crown-e').innerHTML = ICON_STAR_FILLED;
+el('ico-pause').innerHTML = ICON_PAUSE;
+el('ico-restart').innerHTML = ICON_RESTART;
+el('ico-resume').innerHTML = ICON_PLAY;
+el('ico-p-arenas').innerHTML = ICON_ARENAS;
+el('ico-p-restart').innerHTML = ICON_RESTART;
+el('ico-gold-coin').innerHTML = ICON_COIN;
+el('ico-fever').innerHTML = ICON_BOLT;
+el('ico-res-medal').innerHTML = ICON_MEDAL;
+el('ico-hist-scroll').innerHTML = ICON_SCROLL;
+el('ico-share').innerHTML = ICON_SHARE;
+el('ico-r-rematch').innerHTML = ICON_RESTART;
+
+function resolveInitialArena(): ArenaDef {
   const params = new URLSearchParams(window.location.search);
   const q = params.get('battle') || window.location.hash.replace(/^#/, '');
   if (q) {
-    const found = getBattleById(q);
+    const found = getArenaById(q);
     if (found) return found;
   }
-  return getTodaysDailyBattle();
+  return getTodaysArena();
 }
 
-let currentBattle: BattleDef = resolveInitialBattle();
-let state: SimState = createSimState(currentBattle);
-let assets: GameAssets = createEmptyAssets();
+let currentArena: ArenaDef = resolveInitialArena();
+let state: RoyaleState = createRoyaleState(currentArena);
 
-function defaultSelectedSquadIds(b: BattleDef): string[] {
-  if (b.id === 'cannae') return ['c_hcav'];
-  if (b.id === 'agincourt') return ['e_arch_l', 'e_arch_r', 'e_arch_cl', 'e_arch_cr'];
-  if (b.id === 'thermopylae') return ['g_spartan_1', 'g_spartan_2'];
-  const first = b.squads.find((s) => s.side === 'player');
-  return first ? [first.id] : [];
+// Hand selection & Drag-to-Drop state
+let selectedHandIndex: number | null = null;
+let draggingFromCard = false;
+let dragPointerId: number | null = null;
+let dragStartClient = { x: 0, y: 0 };
+let dragMoved = false;
+let dragPointerType = 'mouse';
+let wasSelectedOnDown = false;
+let pointerArenaPt = { x: 240, y: 540 };
+let pointerOverCanvas = false;
+
+let lastHandSig = '';
+let resultShown = false;
+let prevAffordable: boolean[] = [false, false, false, false];
+const readyTimers: Array<number | undefined> = [undefined, undefined, undefined, undefined];
+
+let stageW = 480;
+let stageH = 600;
+let wasStarted = false;
+let bannerTimer: number | undefined;
+
+function triggerBattleBanner(): void {
+  const b = el('r-battle-banner');
+  b.classList.remove('hidden');
+  b.style.animation = 'none';
+  void b.offsetWidth;
+  b.style.animation = '';
+  if (bannerTimer) window.clearTimeout(bannerTimer);
+  bannerTimer = window.setTimeout(() => b.classList.add('hidden'), 1460);
 }
 
-function getCommanderSquad(s: SimState): SquadState | undefined {
-  return s.squads.find((sq) => sq.side === 'player' && sq.def.archetype === 'commander' && sq.aliveCount > 0 && !sq.exited);
-}
-
-const selectedIds = new Set<string>(defaultSelectedSquadIds(currentBattle));
-let hoveredSquadId: string | null = null;
-let showLabels = true;
-let attackMoveMode = false;
-
-// Drag interaction states
-let leftDown = false;
-let leftStartX = 0;
-let leftStartY = 0;
-let boxSelect: { x1: number; y1: number; x2: number; y2: number } | null = null;
-
-let rightDown = false;
-let rightStartScreenX = 0;
-let rightStartScreenY = 0;
-let rightStartWorld = { x: 0, y: 0 };
-let lineDrag: { x1: number; y1: number; x2: number; y2: number } | null = null;
-
-let midDown = false;
-let midLastX = 0;
-let midLastY = 0;
-
-let miniPanning = false;
-let lastClickTime = 0;
-let lastClickSquadId: string | null = null;
-let lastGroupKey = -1;
-let lastGroupTime = 0;
-
-const keysDown = new Set<string>();
-
-function resize(): void {
+function resizeCanvas(): void {
+  stageW = Math.max(240, stageEl.clientWidth);
+  stageH = Math.max(320, stageEl.clientHeight);
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  canvas.width = Math.floor(w * dpr);
-  canvas.height = Math.floor(h * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  camera.resize(w, h);
+  hudCanvas.width = Math.floor(stageW * dpr);
+  hudCanvas.height = Math.floor(stageH * dpr);
+  hudCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  scene3d.resize(stageW, stageH);
 }
 
-function getPlayerSelectedIds(): string[] {
-  return [...selectedIds].filter((id) => {
-    const sq = state.squads.find((s) => s.id === id);
-    return sq && sq.side === 'player' && sq.aliveCount > 0 && !sq.exited;
-  });
+function clientToArena(clientX: number, clientY: number): { x: number; y: number; inside: boolean } {
+  return scene3d.screenToArena(clientX, clientY);
 }
 
-function pickSquadAtScreen(sx: number, sy: number): SquadState | null {
-  let best: SquadState | null = null;
-  let bestD = Infinity;
-  const z = camera.zoom;
-
-  for (const sq of state.squads) {
-    if (sq.exited || sq.aliveCount <= 0) continue;
-    // Check banner pill hit first
-    const bp = camera.worldToScreen(sq.x, sq.y, sq.stats.spriteScale + 14);
-    if (Math.abs(sx - bp.x) <= 34 && sy >= bp.y - 24 && sy <= bp.y + 4) {
-      return sq;
-    }
-    // Check individual living soldier hitboxes
-    for (const sol of sq.soldiers) {
-      if (!sol.alive) continue;
-      const sp = camera.worldToScreen(sol.x, sol.y, 0);
-      const dx = sx - sp.x;
-      const dy = sy - (sp.y - sq.stats.spriteScale * 0.44 * z);
-      const d = Math.hypot(dx, dy);
-      const hitR = (sq.stats.isMounted ? 24 : 18) * z;
-      if (d < hitR && d < bestD) {
-        bestD = d;
-        best = sq;
-      }
-    }
-    // Fallback centroid halo
-    const cp = camera.worldToScreen(sq.x, sq.y, 0);
-    const cd = Math.hypot(sx - cp.x, (sy - cp.y) * 1.55);
-    const haloR = Math.max(28, sq.lineWidth * 0.48) * z;
-    if (cd < haloR && cd + 16 < bestD) {
-      bestD = cd + 16;
-      best = sq;
-    }
-  }
-  return best;
+/** Shifts touch drag rays slightly upward so deployed unit previews hover cleanly above the thumb. */
+function clientToArenaWithLift(
+  clientX: number,
+  clientY: number,
+  isTouchDrag: boolean,
+): { x: number; y: number; inside: boolean } {
+  return scene3d.screenToArena(clientX, isTouchDrag ? clientY - 42 : clientY);
 }
 
-function selectGroup(group: number, focusIfDouble = true): void {
-  const members = state.squads.filter(
-    (s) => s.side === 'player' && s.controlGroup === group && s.aliveCount > 0 && !s.exited,
-  );
-  if (members.length === 0) return;
-  selectedIds.clear();
-  for (const m of members) selectedIds.add(m.id);
-  audio.select();
-
-  const now = performance.now();
-  if (focusIfDouble && lastGroupKey === group && now - lastGroupTime < 360) {
-    camera.targetX = members.reduce((a, m) => a + m.x, 0) / members.length;
-    camera.targetY = members.reduce((a, m) => a + m.y, 0) / members.length;
-    camera.preset = 'command';
-  }
-  lastGroupKey = group;
-  lastGroupTime = now;
+function formatTimer(sec: number): string {
+  const s = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
-function setAttackMoveMode(on: boolean): void {
-  attackMoveMode = on;
-  canvas.style.cursor = on ? 'crosshair' : 'default';
-  hud.setModeHint(on ? 'ATTACK-MOVE: Left-click destination or Esc to cancel' : null);
+function initArenaUI(): void {
+  const a = state.arena;
+  document.title = `The Daily Order · ${a.name} ${a.year}`;
+  el('royale-shell').dataset.arena = a.id;
+  el('r-arena-name').textContent = a.name.toUpperCase();
+  el('r-arena-year').textContent = a.year;
+  el('modal-result').classList.add('hidden');
+  el('r-pause-overlay').classList.add('hidden');
+  el('r-battle-banner').classList.add('hidden');
+  el('ico-pause').innerHTML = ICON_PAUSE;
+  el('rp-icon').innerHTML = getPowerIconSvg(a.commanderPower.id);
+  resultShown = false;
+  wasStarted = false;
+  selectedHandIndex = null;
+  draggingFromCard = false;
+  dragPointerId = null;
+  dragMoved = false;
+  wasSelectedOnDown = false;
+  lastHandSig = '';
+  prevAffordable = [false, false, false, false];
+  audio.onBattleChange({ id: a.id, weather: a.weather });
+  resizeCanvas();
+  scene3d.rebuildArena(state);
+  renderHandUI(true);
 }
 
-function restartBattle(startPaused = false): void {
-  state = createSimState(currentBattle);
-  state.paused = startPaused;
-  selectedIds.clear();
-  for (const id of defaultSelectedSquadIds(currentBattle)) selectedIds.add(id);
-  setAttackMoveMode(false);
-  camera.fitCommand(currentBattle, false);
-  hud.initBattle(state, false);
-  if (!startPaused) audio.startHorn();
-}
-
-function switchBattle(battleId: string): void {
-  const next = getBattleById(battleId);
+function switchArena(arenaId: string): void {
+  const next = getArenaById(arenaId);
   if (!next) return;
-  currentBattle = next;
-  state = createSimState(currentBattle);
-  state.paused = true;
-  selectedIds.clear();
-  for (const id of defaultSelectedSquadIds(currentBattle)) selectedIds.add(id);
-  setAttackMoveMode(false);
-  camera.fitCommand(currentBattle, true);
-  hud.initBattle(state, true);
-  hud.showBriefing(false);
+  currentArena = next;
+  state = createRoyaleState(currentArena);
+  initArenaUI();
   try {
     const url = new URL(window.location.href);
-    url.searchParams.set('battle', currentBattle.id);
+    url.searchParams.set('battle', currentArena.id);
     url.hash = '';
     window.history.replaceState({}, '', url.toString());
   } catch {}
 }
 
-const hud = new GameHUD({
-  onStart: (paused) => {
-    audio.unlock();
-    state.paused = paused;
-    if (!paused) audio.startHorn();
-  },
-  onResume: () => {
-    audio.unlock();
-    state.paused = false;
-  },
-  onRestart: () => {
-    audio.unlock();
-    restartBattle(false);
-  },
-  onSwitchBattle: (battleId) => {
-    audio.unlock();
-    switchBattle(battleId);
-  },
-  onTogglePause: () => {
-    audio.unlock();
-    if (!state.outcome) state.paused = !state.paused;
-  },
-  onSetSpeed: (sp) => {
-    audio.unlock();
-    state.speed = sp;
-  },
-  onCycleCamera: () => {
-    const cmd = getCommanderSquad(state);
-    const preset = camera.cyclePreset(state.battle, cmd ? { x: cmd.x, y: cmd.y } : undefined);
-    hud.setToggleStates(showLabels, audio.muted, preset);
-  },
-  onToggleLabels: () => {
-    showLabels = !showLabels;
-    hud.setToggleStates(showLabels, audio.muted, camera.preset);
-  },
-  onToggleMute: () => {
-    audio.toggleMute();
-    hud.setToggleStates(showLabels, audio.muted, camera.preset);
-  },
-  onSelectGroup: (g) => {
-    audio.unlock();
-    selectGroup(g, true);
-  },
-  onSelectSquad: (id) => {
-    audio.unlock();
-    selectedIds.clear();
-    selectedIds.add(id);
-    audio.select();
-  },
-  onOrderAttackMoveMode: () => {
-    audio.unlock();
-    if (getPlayerSelectedIds().length > 0) setAttackMoveMode(!attackMoveMode);
-  },
-  onOrderYield: () => {
-    audio.unlock();
-    const ids = getPlayerSelectedIds();
-    if (ids.length > 0) {
-      issueYieldOrder(state, ids);
-      audio.orderMove();
-    }
-  },
-  onOrderHold: () => {
-    audio.unlock();
-    const ids = getPlayerSelectedIds();
-    if (ids.length > 0) {
-      issueHoldOrder(state, ids);
-      audio.orderMove();
-    }
-  },
-  onOrderKite: () => {
-    audio.unlock();
-    const ids = getPlayerSelectedIds();
-    if (ids.length > 0) {
-      issueKiteOrder(state, ids);
-      audio.orderMove();
-    }
-  },
-  onOrderPlantStakes: () => {
-    audio.unlock();
-    const ids = getPlayerSelectedIds();
-    if (ids.length > 0) {
-      issuePlantStakesOrder(state, ids);
-    }
-  },
-  onSetFormation: (fmt: Formation) => {
-    audio.unlock();
-    const ids = getPlayerSelectedIds();
-    if (ids.length > 0) {
-      setFormation(state, ids, fmt);
-      audio.select();
-    }
-  },
-  onTriggerRally: () => {
-    audio.unlock();
-    triggerRallyHorn(state);
-  },
-  onConcede: () => {
-    audio.unlock();
-    concedeBattle(state);
-  },
-});
+function restartMatch(): void {
+  state = createRoyaleState(currentArena);
+  initArenaUI();
+}
 
-// ==================== CANVAS MOUSE INPUT ====================
+function renderHandUI(force = false): void {
+  const sig = `${state.playerHand.join(',')}|${state.playerQueue[0] ?? ''}`;
+  if (force || sig !== lastHandSig) {
+    lastHandSig = sig;
+    const handWrap = el('r-hand');
+    handWrap.innerHTML = '';
 
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    state.playerHand.forEach((cid, idx) => {
+      const def = getCardDef(state.arena, 'player', cid);
+      const portraitSrc = `./assets/royale/units/${def.portraitKey}.png`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'rc-card';
+      btn.dataset.slot = String(idx);
+      btn.dataset.card = cid;
+      btn.title = `${def.roleLabel} (${def.historicalName}) · Cost ${def.cost} Gold · ${def.counterTag}`;
+      btn.innerHTML = `
+        <span class="rc-cost"><span class="rc-cost-shine"></span>${def.cost}</span>
+        ${cid === 'champion' ? `<span class="rc-star">${ICON_STAR_FILLED}</span>` : ''}
+        <div class="rc-art"><img src="${portraitSrc}" alt="${def.historicalName}" draggable="false" /></div>
+        <div class="rc-foot">
+          <div class="rc-role">${def.roleLabel}</div>
+          <div class="rc-tag">${def.counterTag}</div>
+        </div>
+      `;
 
-canvas.addEventListener('mousedown', (e) => {
-  audio.unlock();
-  if (e.button === 1 || (e.button === 0 && keysDown.has('AltLeft'))) {
-    midDown = true;
-    midLastX = e.clientX;
-    midLastY = e.clientY;
-    canvas.style.cursor = 'grabbing';
-    return;
-  }
+      // Unified Tap-to-Select, Tap-to-Cancel, and Thumb-Lifted Drag-to-Drop on touch & mouse!
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        audio.unlock();
+        audio.startMusic();
+        if (state.outcome || state.paused) return;
+        const canAfford = state.playerGold + 0.001 >= def.cost;
+        if (!canAfford) return;
 
-  if (e.button === 0) {
-    if (attackMoveMode) {
-      const ids = getPlayerSelectedIds();
-      const target = pickSquadAtScreen(e.clientX, e.clientY);
-      if (target && target.side === 'enemy') {
-        issueAttackOrder(state, ids, target.id);
-      } else {
-        const w = camera.screenToWorld(e.clientX, e.clientY);
-        issueMoveOrder(state, ids, w.x, w.y, undefined, 'attackMove');
-      }
-      audio.orderAttack();
-      setAttackMoveMode(false);
-      return;
-    }
-    leftDown = true;
-    leftStartX = e.clientX;
-    leftStartY = e.clientY;
-    boxSelect = null;
-  }
+        wasSelectedOnDown = selectedHandIndex === idx;
+        dragStartClient = { x: e.clientX, y: e.clientY };
+        dragMoved = false;
+        dragPointerType = e.pointerType || 'mouse';
+        selectedHandIndex = idx;
+        dragPointerId = e.pointerId;
+        draggingFromCard = true;
+        if (!wasSelectedOnDown) audio.select();
 
-  if (e.button === 2) {
-    if (attackMoveMode) {
-      setAttackMoveMode(false);
-      return;
-    }
-    rightDown = true;
-    rightStartScreenX = e.clientX;
-    rightStartScreenY = e.clientY;
-    rightStartWorld = camera.screenToWorld(e.clientX, e.clientY);
-    lineDrag = null;
-  }
-});
+        const pt = clientToArenaWithLift(e.clientX, e.clientY, false);
+        pointerArenaPt = { x: pt.x, y: pt.y };
+        pointerOverCanvas = pt.inside;
+      });
 
-window.addEventListener('mousemove', (e) => {
-  if (midDown) {
-    camera.panByScreenDelta(midLastX - e.clientX, midLastY - e.clientY, state.battle);
-    midLastX = e.clientX;
-    midLastY = e.clientY;
-    return;
-  }
+      handWrap.appendChild(btn);
+    });
 
-  if (leftDown) {
-    const dist = Math.hypot(e.clientX - leftStartX, e.clientY - leftStartY);
-    if (dist > 6) {
-      boxSelect = { x1: leftStartX, y1: leftStartY, x2: e.clientX, y2: e.clientY };
+    // Render NEXT preview card with curated 3D illustrated character portrait!
+    const nextId = state.playerQueue[0];
+    if (nextId) {
+      const nextDef = getCardDef(state.arena, 'player', nextId);
+      const nextEl = el('r-next-card');
+      nextEl.dataset.card = nextId;
+      nextEl.innerHTML = `
+        <img src="./assets/royale/units/${nextDef.portraitKey}.png" alt="${nextDef.roleLabel}" draggable="false" />
+        <span class="rn-lbl">${nextDef.roleLabel}</span>
+      `;
     }
   }
 
-  if (rightDown && getPlayerSelectedIds().length > 0) {
-    const dist = Math.hypot(e.clientX - rightStartScreenX, e.clientY - rightStartScreenY);
-    if (dist > 14) {
-      const curW = camera.screenToWorld(e.clientX, e.clientY);
-      lineDrag = { x1: rightStartWorld.x, y1: rightStartWorld.y, x2: curW.x, y2: curW.y };
-    } else {
-      lineDrag = null;
-    }
-  }
-
-  if (miniPanning) {
-    const r = miniCanvas.getBoundingClientRect();
-    const w = minimapToWorld(
-      state,
-      ((e.clientX - r.left) / r.width) * miniCanvas.width,
-      ((e.clientY - r.top) / r.height) * miniCanvas.height,
-      miniCanvas.width,
-      miniCanvas.height,
+  // Fast per-frame affordable, card-ready bounce & selected styling update
+  document.querySelectorAll<HTMLButtonElement>('.rc-card[data-slot]').forEach((btn) => {
+    const idx = Number(btn.dataset.slot);
+    const cid = state.playerHand[idx];
+    const def = getCardDef(state.arena, 'player', cid);
+    const affordable = state.playerGold + 0.001 >= def.cost && !state.outcome;
+    const becameReady = !force && state.started && !prevAffordable[idx] && affordable;
+    prevAffordable[idx] = affordable;
+    btn.classList.toggle('locked', !affordable);
+    btn.classList.toggle('selected', selectedHandIndex === idx);
+    btn.classList.toggle(
+      'dragging',
+      selectedHandIndex === idx && draggingFromCard && dragMoved && pointerOverCanvas,
     );
-    camera.targetX = w.x;
-    camera.targetY = w.y;
-    camera.preset = 'command';
+    if (becameReady) {
+      btn.classList.remove('just-ready');
+      void btn.offsetWidth;
+      btn.classList.add('just-ready');
+      if (readyTimers[idx]) window.clearTimeout(readyTimers[idx]);
+      readyTimers[idx] = window.setTimeout(() => btn.classList.remove('just-ready'), 460);
+    }
+  });
+}
+
+function openArenasModal(): void {
+  const today = getTodaysArena();
+  const list = el('arena-list');
+  list.innerHTML = '';
+  for (const a of ARENAS) {
+    const btn = document.createElement('button');
+    btn.className = `arena-item${a.id === currentArena.id ? ' active' : ''}`;
+    btn.innerHTML = `
+      <img src="./assets/arenas/${a.id}.jpg" alt="${a.name}" />
+      <div class="ai-body">
+        <div class="ai-top">
+          <span class="ai-name">#${a.orderNumber} ${a.name} (${a.year})</span>
+          ${a.id === today.id ? '<span class="ai-daily">★ TODAY</span>' : ''}
+        </div>
+        <div class="ai-biome">${a.biomeTitle} · ${a.playerFaction} vs ${a.enemyFaction}</div>
+        <div class="ai-hint">${a.biomeHint}</div>
+      </div>
+    `;
+    btn.addEventListener('click', () => {
+      el('modal-arenas').classList.add('hidden');
+      switchArena(a.id);
+    });
+    list.appendChild(btn);
+  }
+  el('modal-arenas').classList.remove('hidden');
+}
+
+function openResultModal(): void {
+  const out = state.outcome;
+  if (!out) return;
+  resultShown = true;
+  const a = state.arena;
+
+  const starsWrap = el('res-stars');
+  starsWrap.innerHTML = [0, 1, 2]
+    .map((i) => {
+      const earned = i < out.playerCrowns;
+      const cls = `res-star ${earned ? 'earned' : 'empty'}${i === 1 ? ' center' : ''}`;
+      const delay = `${(0.12 + i * 0.24).toFixed(2)}s`;
+      return `<span class="${cls}" style="animation-delay:${delay}">${earned ? ICON_STAR_FILLED : ICON_STAR_EMPTY}</span>`;
+    })
+    .join('');
+  el('res-sunburst').classList.toggle('hidden', out.winner !== 'player');
+  el('res-eyebrow').textContent = `${a.name.toUpperCase()} · ${a.year} · ${a.biomeTitle.toUpperCase()}`;
+  el('res-title').textContent = out.title.replace(/[\u{1F300}-\u{1FAFF}⚡]/gu, '').trim();
+  el('res-sub').textContent = out.subtitle;
+  const medalWrap = el('res-medal');
+  if (out.historianMedal) {
+    medalWrap.classList.remove('hidden');
+    el('res-medal-txt').textContent = out.historianMedal.title.replace(/[\u{1F300}-\u{1FAFF}🏅]/gu, '').trim();
+    el('res-medal-sub').textContent = `${out.historianMedal.subtitle} · +100 Bonus`;
+  } else {
+    medalWrap.classList.add('hidden');
   }
 
-  // Hover detection only over canvas
-  if (e.target === canvas && !boxSelect && !lineDrag) {
-    const hit = pickSquadAtScreen(e.clientX, e.clientY);
-    hoveredSquadId = hit ? hit.id : null;
-    if (!attackMoveMode) {
-      canvas.style.cursor =
-        hit && hit.side === 'enemy' && getPlayerSelectedIds().length > 0
-          ? 'crosshair'
-          : hit
-            ? 'pointer'
-            : 'default';
+  el('res-stats').innerHTML = `
+    <div class="res-stat"><div class="k">Score</div><div class="v">${out.score}</div></div>
+    <div class="res-stat"><div class="k">Time</div><div class="v">${formatTimer(out.timeElapsed)}</div></div>
+    <div class="res-stat"><div class="k">Foes Slain</div><div class="v">${out.enemyUnitsSlain}</div></div>
+  `;
+  el('res-history-body').textContent = a.historyTakeaway;
+
+  const shareBtn = el('btn-res-share');
+  const shareTxt = el('res-share-txt');
+  shareTxt.textContent = 'Copy Share Card';
+  shareBtn.onclick = () => {
+    const starEmojis = '⭐'.repeat(out.playerCrowns) + '☆'.repeat(Math.max(0, 3 - out.playerCrowns));
+    const lines = [
+      `THE DAILY ORDER #${a.orderNumber} — ${a.name.toUpperCase()} (${a.year})`,
+      `${out.winner === 'player' ? 'VICTORY' : 'DEFEAT'}${out.suddenDeathWin ? ' (SUDDEN DEATH)' : ''} · ${starEmojis} (${out.playerCrowns}–${out.enemyCrowns}) · Score ${out.score}/1000`,
+      `Biome: ${a.biomeTitle} · Time ${formatTimer(out.timeElapsed)}`,
+    ];
+    if (out.historianMedal) lines.push(`${out.historianMedal.title} — ${out.historianMedal.subtitle}`);
+    lines.push(`https://thedailyorder.io`);
+    const txt = lines.join('\n');
+    navigator.clipboard?.writeText(txt).then(
+      () => {
+        shareTxt.textContent = 'Copied!';
+        setTimeout(() => (shareTxt.textContent = 'Copy Share Card'), 2000);
+      },
+      () => window.prompt('Copy your battle card:', txt),
+    );
+  };
+
+  el('modal-result').classList.remove('hidden');
+}
+
+// ==================== GLOBAL POINTER (DRAG & TAP DEPLOY) ====================
+
+window.addEventListener('pointermove', (e) => {
+  let isTouchDrag = false;
+  if (draggingFromCard && e.pointerId === dragPointerId) {
+    if (!dragMoved && Math.hypot(e.clientX - dragStartClient.x, e.clientY - dragStartClient.y) > 10) {
+      dragMoved = true;
     }
-  } else if (e.target !== canvas) {
-    hoveredSquadId = null;
+    isTouchDrag = dragPointerType === 'touch' && dragMoved;
   }
+  const pt = clientToArenaWithLift(e.clientX, e.clientY, isTouchDrag);
+  pointerArenaPt = { x: pt.x, y: pt.y };
+  pointerOverCanvas = pt.inside;
 });
 
-window.addEventListener('mouseup', (e) => {
-  if (e.button === 1 || midDown) {
-    if (midDown && (e.button === 1 || e.button === 0)) {
-      midDown = false;
-      canvas.style.cursor = attackMoveMode ? 'crosshair' : 'default';
+function finishCardDrag(clientX: number, clientY: number, pointerId: number, cancelled: boolean): void {
+  if (!draggingFromCard || pointerId !== dragPointerId) return;
+  const isTouchDrag = dragPointerType === 'touch' && dragMoved;
+  const pt = clientToArenaWithLift(clientX, clientY, isTouchDrag);
+  if (!cancelled && dragMoved && pt.inside && selectedHandIndex !== null) {
+    const res = playPlayerCard(state, selectedHandIndex, pt.x, pt.y);
+    if (res.ok) {
+      selectedHandIndex = null;
+      renderHandUI(true);
     }
+  } else if (cancelled || (!dragMoved && wasSelectedOnDown) || (dragMoved && !pt.inside)) {
+    selectedHandIndex = null;
+    renderHandUI(false);
   }
+  draggingFromCard = false;
+  dragPointerId = null;
+  dragMoved = false;
+  wasSelectedOnDown = false;
+}
 
-  if (e.button === 0 && leftDown) {
-    leftDown = false;
-    if (boxSelect) {
-      const minX = Math.min(boxSelect.x1, boxSelect.x2);
-      const maxX = Math.max(boxSelect.x1, boxSelect.x2);
-      const minY = Math.min(boxSelect.y1, boxSelect.y2);
-      const maxY = Math.max(boxSelect.y1, boxSelect.y2);
-      if (!e.shiftKey) selectedIds.clear();
-      let found = 0;
-      for (const sq of state.squads) {
-        if (sq.side !== 'player' || sq.aliveCount <= 0 || sq.exited) continue;
-        const inside = sq.soldiers.some((sol) => {
-          if (!sol.alive) return false;
-          const sp = camera.worldToScreen(sol.x, sol.y, 0);
-          return sp.x >= minX && sp.x <= maxX && sp.y >= minY && sp.y <= maxY;
-        });
-        if (inside) {
-          selectedIds.add(sq.id);
-          found++;
-        }
-      }
-      if (found > 0) audio.select();
-      boxSelect = null;
-    } else if (e.target === canvas) {
-      const hit = pickSquadAtScreen(e.clientX, e.clientY);
-      const now = performance.now();
-      if (hit) {
-        if (
-          hit.side === 'player' &&
-          hit.id === lastClickSquadId &&
-          now - lastClickTime < 340
-        ) {
-          // Double-click: select all friendly squads of same archetype!
-          selectedIds.clear();
-          for (const sq of state.squads) {
-            if (sq.side === 'player' && sq.def.archetype === hit.def.archetype && sq.aliveCount > 0 && !sq.exited) {
-              selectedIds.add(sq.id);
-            }
-          }
-        } else if (e.shiftKey && hit.side === 'player') {
-          if (selectedIds.has(hit.id)) selectedIds.delete(hit.id);
-          else selectedIds.add(hit.id);
-        } else {
-          selectedIds.clear();
-          selectedIds.add(hit.id);
-        }
-        lastClickSquadId = hit.id;
-        lastClickTime = now;
-        audio.select();
-      } else if (!e.shiftKey) {
-        selectedIds.clear();
-      }
-    }
-  }
-
-  if (e.button === 2 && rightDown) {
-    rightDown = false;
-    const ids = getPlayerSelectedIds();
-    if (ids.length > 0) {
-      if (lineDrag) {
-        issueLineDragOrder(state, ids, lineDrag.x1, lineDrag.y1, lineDrag.x2, lineDrag.y2);
-        audio.orderMove();
-      } else if (e.target === canvas) {
-        const hit = pickSquadAtScreen(e.clientX, e.clientY);
-        if (hit && hit.side === 'enemy') {
-          issueAttackOrder(state, ids, hit.id);
-          audio.orderAttack();
-        } else {
-          const w = camera.screenToWorld(e.clientX, e.clientY);
-          issueMoveOrder(state, ids, w.x, w.y);
-          audio.orderMove();
-        }
-      }
-    }
-    lineDrag = null;
-  }
-
-  if (e.button === 0) miniPanning = false;
+window.addEventListener('pointerup', (e) => {
+  finishCardDrag(e.clientX, e.clientY, e.pointerId, false);
 });
 
-canvas.addEventListener(
-  'wheel',
-  (e) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-    camera.zoomAt(factor, e.clientX, e.clientY, state.battle);
-  },
-  { passive: false },
-);
+window.addEventListener('pointercancel', (e) => {
+  finishCardDrag(e.clientX, e.clientY, e.pointerId, true);
+});
 
-// ==================== MINIMAP INTERACTION ====================
-
-miniCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
-miniCanvas.addEventListener('mousedown', (e) => {
+canvas.addEventListener('pointerdown', (e) => {
   audio.unlock();
-  const r = miniCanvas.getBoundingClientRect();
-  const w = minimapToWorld(
-    state,
-    ((e.clientX - r.left) / r.width) * miniCanvas.width,
-    ((e.clientY - r.top) / r.height) * miniCanvas.height,
-    miniCanvas.width,
-    miniCanvas.height,
-  );
-  if (e.button === 0) {
-    miniPanning = true;
-    camera.targetX = w.x;
-    camera.targetY = w.y;
-    camera.preset = 'command';
-  } else if (e.button === 2) {
-    const ids = getPlayerSelectedIds();
-    if (ids.length > 0) {
-      issueMoveOrder(state, ids, w.x, w.y);
-      audio.orderMove();
+  audio.startMusic();
+  if (state.outcome || state.paused) return;
+  const pt = clientToArena(e.clientX, e.clientY);
+  pointerArenaPt = { x: pt.x, y: pt.y };
+  pointerOverCanvas = true;
+
+  if (selectedHandIndex !== null) {
+    const res = playPlayerCard(state, selectedHandIndex, pt.x, pt.y);
+    if (res.ok) {
+      selectedHandIndex = null;
+      renderHandUI(true);
     }
   }
 });
 
-// ==================== KEYBOARD SHORTCUTS ====================
+// ==================== BUTTONS & KEYBOARD ====================
+
+el('btn-arenas').addEventListener('click', () => openArenasModal());
+el('btn-arena-pill').addEventListener('click', () => openArenasModal());
+el('btn-power').addEventListener('click', () => {
+  audio.unlock();
+  audio.startMusic();
+  activateCommanderPower(state);
+});
+el('btn-close-arenas').addEventListener('click', () => el('modal-arenas').classList.add('hidden'));
+el('modal-arenas').addEventListener('click', (e) => {
+  if (e.target === el('modal-arenas')) el('modal-arenas').classList.add('hidden');
+});
+
+el('btn-mute').addEventListener('click', () => {
+  const muted = audio.toggleMute();
+  const btn = el('btn-mute');
+  el('ico-mute').innerHTML = muted ? ICON_SOUND_OFF : ICON_SOUND_ON;
+  btn.classList.toggle('active', !muted);
+});
+
+const togglePause = () => {
+  if (state.outcome) return;
+  state.paused = !state.paused;
+  el('r-pause-overlay').classList.toggle('hidden', !state.paused);
+  el('ico-pause').innerHTML = state.paused ? ICON_PLAY : ICON_PAUSE;
+};
+el('btn-pause').addEventListener('click', togglePause);
+el('btn-resume').addEventListener('click', togglePause);
+el('btn-pause-arenas').addEventListener('click', () => {
+  state.paused = false;
+  el('r-pause-overlay').classList.add('hidden');
+  openArenasModal();
+});
+el('btn-pause-restart').addEventListener('click', () => restartMatch());
+el('btn-restart').addEventListener('click', () => restartMatch());
+el('btn-res-rematch').addEventListener('click', () => restartMatch());
+el('btn-res-next').addEventListener('click', () => {
+  const idx = ARENAS.findIndex((a) => a.id === currentArena.id);
+  const next = ARENAS[(idx + 1) % ARENAS.length];
+  switchArena(next.id);
+});
 
 window.addEventListener('keydown', (e) => {
-  keysDown.add(e.code);
-
-  if (e.code === 'Escape') {
-    if (attackMoveMode) {
-      setAttackMoveMode(false);
-    } else if (hud.isBattlesOpen()) {
-      hud.hideBattlesModal();
-    } else if (hud.isBriefingOpen()) {
-      hud.hideBriefing();
-    } else {
-      state.paused = true;
-      hud.showBriefing(true);
-    }
-    return;
-  }
-
-  if (hud.isAnyModalOpen() || state.outcome) return;
-
   if (e.code === 'Space') {
     e.preventDefault();
-    audio.unlock();
-    state.paused = !state.paused;
-    return;
-  }
-
-  // Control groups 1..6 (Ctrl+1..6 assigns)
-  if (e.code.startsWith('Digit')) {
-    const num = Number(e.code.replace('Digit', ''));
-    if (num >= 1 && num <= 6) {
-      audio.unlock();
-      if (e.ctrlKey || e.metaKey) {
-        const ids = getPlayerSelectedIds();
-        for (const sq of state.squads) {
-          if (sq.controlGroup === num) sq.controlGroup = null;
-          if (ids.includes(sq.id)) sq.controlGroup = num;
-        }
-        audio.select();
-      } else {
-        selectGroup(num, true);
-      }
-      return;
-    }
-  }
-
-  const ids = getPlayerSelectedIds();
-  switch (e.code) {
-    case 'KeyA':
-      if (!e.ctrlKey && !e.metaKey && ids.length > 0 && !keysDown.has('ShiftLeft')) {
-        // Note: WASD panning vs A attack-move — use A tap for Attack-Move ONLY when not holding movement?
-        // Actually arrow keys + WASD pan is huge in AoE2; let's bind Attack-Move to KeyA ONLY if single-tap or Ctrl?
-        // Better: handle WASD panning smoothly, and let F or HUD button trigger Attack-Move? Wait—let's check!
-        // In AoE2 classic, WASD pans if held, and Arrow keys always pan. Let's make A trigger Attack-Move when player isn't panning with W/S/D, or double-friendly: Shift+A? No, keep HUD button [A] accurate:
-      }
-      break;
-    case 'KeyR':
-      if (ids.length > 0) {
-        issueYieldOrder(state, ids);
-        audio.orderMove();
-      }
-      break;
-    case 'KeyH':
-      if (ids.length > 0) {
-        issueHoldOrder(state, ids);
-        audio.orderMove();
-      }
-      break;
-    case 'KeyK':
-      if (ids.length > 0) {
-        issueKiteOrder(state, ids);
-        audio.orderMove();
-      }
-      break;
-    case 'KeyF':
-      if (ids.length > 0) {
-        audio.unlock();
-        issuePlantStakesOrder(state, ids);
-      }
-      break;
-    case 'KeyQ':
-      if (ids.length > 0) {
-        setFormation(state, ids, 'line');
-        audio.select();
-      }
-      break;
-    case 'KeyW':
-      if (e.shiftKey && ids.length > 0) {
-        setFormation(state, ids, 'deep');
-        audio.select();
-      }
-      break;
-    case 'KeyE':
-      if (ids.length > 0) {
-        setFormation(state, ids, 'loose');
-        audio.select();
-      }
-      break;
-    case 'KeyB':
-      audio.unlock();
-      triggerRallyHorn(state);
-      break;
-    case 'KeyV': {
-      const cmd = getCommanderSquad(state);
-      const preset = camera.cyclePreset(state.battle, cmd ? { x: cmd.x, y: cmd.y } : undefined);
-      hud.setToggleStates(showLabels, audio.muted, preset);
-      break;
-    }
-    case 'KeyT':
-      showLabels = !showLabels;
-      hud.setToggleStates(showLabels, audio.muted, camera.preset);
-      break;
-    case 'KeyM':
-      audio.toggleMute();
-      hud.setToggleStates(showLabels, audio.muted, camera.preset);
-      break;
-    case 'BracketLeft':
-      state.speed = state.speed === 2 ? 1 : 0.5;
-      break;
-    case 'BracketRight':
-      state.speed = state.speed === 0.5 ? 1 : 2;
-      break;
-  }
-});
-
-// Clean distinction between short tap vs hold for A (Attack-Move) and W (Deep formation) while still supporting WASD camera pan!
-let keyDownStamp: Record<string, number> = {};
-window.addEventListener('keydown', (e) => {
-  if (!e.repeat) keyDownStamp[e.code] = performance.now();
-});
-window.addEventListener('keyup', (e) => {
-  const held = performance.now() - (keyDownStamp[e.code] ?? 0);
-  keysDown.delete(e.code);
-  if (hud.isAnyModalOpen() || state.outcome) return;
-  const ids = getPlayerSelectedIds();
-  if (held < 190 && ids.length > 0) {
-    if (e.code === 'KeyA' && !e.ctrlKey && !e.metaKey) {
-      setAttackMoveMode(!attackMoveMode);
-    } else if (e.code === 'KeyW' && !e.shiftKey) {
-      setFormation(state, ids, 'deep');
+    togglePause();
+  } else if (e.code === 'KeyM') {
+    el('btn-mute').click();
+  } else if (e.code === 'KeyQ' || e.code === 'KeyE') {
+    activateCommanderPower(state);
+  } else if (e.code === 'Escape') {
+    selectedHandIndex = null;
+  } else if (e.code >= 'Digit1' && e.code <= 'Digit4') {
+    const idx = Number(e.code.replace('Digit', '')) - 1;
+    const cid = state.playerHand[idx];
+    const def = getCardDef(state.arena, 'player', cid);
+    if (state.playerGold + 0.001 >= def.cost) {
+      selectedHandIndex = selectedHandIndex === idx ? null : idx;
       audio.select();
     }
   }
 });
 
-// ==================== BOOT & MAIN LOOP ====================
-
-resize();
-window.addEventListener('resize', resize);
-camera.fitCommand(currentBattle, true);
-hud.initBattle(state, true);
-hud.setToggleStates(showLabels, audio.muted, camera.preset);
-
-loadGameAssets().then((loaded) => {
-  assets = loaded;
+// Global iOS Safari / Mobile audio unlock on first gesture
+const unlockMobileAudio = () => {
+  audio.unlock();
+  if (!audio.muted && !state.outcome) audio.startMusic();
+};
+window.addEventListener('touchstart', unlockMobileAudio, { capture: true, passive: true });
+window.addEventListener('touchend', unlockMobileAudio, { capture: true, passive: true });
+window.addEventListener('pointerdown', unlockMobileAudio, { capture: true, passive: true });
+window.addEventListener('click', unlockMobileAudio, { capture: true, passive: true });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) audio.resumeIfNeeded();
 });
+
+// ==================== BOOT & MAIN 60FPS LOOP ====================
+
+window.addEventListener('resize', resizeCanvas);
+window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 120));
+initArenaUI();
+audio.preload();
 
 let lastTs = performance.now();
 let accum = 0;
 let visualTime = 0;
+let shakeMag = 0;
+let hitStopMag = 0;
 
 function frame(now: number): void {
   const rawDt = Math.min(0.08, (now - lastTs) / 1000);
   lastTs = now;
   visualTime += rawDt;
 
-  // Smooth keyboard camera panning (Arrow keys always; WASD after slight hold so quick taps trigger hotkeys cleanly!)
-  if (!hud.isAnyModalOpen()) {
-    const panSpd = 520 * rawDt;
-    let px = 0;
-    let py = 0;
-    if (keysDown.has('ArrowLeft') || (keysDown.has('KeyA') && now - (keyDownStamp['KeyA'] ?? now) > 150)) px -= 1;
-    if (keysDown.has('ArrowRight') || keysDown.has('KeyD')) px += 1;
-    if (keysDown.has('ArrowUp') || (keysDown.has('KeyW') && now - (keyDownStamp['KeyW'] ?? now) > 150)) py -= 1;
-    if (keysDown.has('ArrowDown') || keysDown.has('KeyS')) py += 1;
-    if (px !== 0 || py !== 0) {
-      const d = Math.hypot(px, py);
-      camera.panByScreenDelta((px / d) * panSpd, (py / d) * panSpd, state.battle);
-    }
+  if (state.started && !wasStarted) {
+    wasStarted = true;
+    triggerBattleBanner();
   }
 
-  // Deterministic 30 Hz sim accumulator
-  if (!state.paused && !state.outcome) {
-    accum += rawDt * state.speed;
+  // Hit-stop micro-freeze on explosive impacts (consumes state.hitStopTimer!)
+  if (state.hitStopTimer > 0) {
+    hitStopMag = Math.max(hitStopMag, state.hitStopTimer);
+    state.hitStopTimer = 0;
+  }
+  const simFrozenByHitStop = hitStopMag > 0;
+  if (hitStopMag > 0) hitStopMag = Math.max(0, hitStopMag - rawDt);
+
+  if (!state.paused && !state.outcome && !simFrozenByHitStop) {
+    accum += rawDt;
     let steps = 0;
-    while (accum >= FIXED_DT && steps < 6) {
-      stepSim(state, FIXED_DT);
-      accum -= FIXED_DT;
+    while (accum >= ROYALE_DT && steps < 5) {
+      stepRoyaleSim(state, ROYALE_DT);
+      accum -= ROYALE_DT;
       steps++;
     }
   }
 
-  // Flush queued audio events from sim
+  // Camera impact shake decay
+  if (state.cameraShake > 0) {
+    shakeMag = Math.max(shakeMag, state.cameraShake);
+    state.cameraShake = 0;
+  }
+  shakeMag *= Math.pow(0.015, rawDt);
+  const shakeOffset =
+    shakeMag > 0.25
+      ? { x: (Math.random() - 0.5) * shakeMag * 2, y: (Math.random() - 0.5) * shakeMag * 2 }
+      : { x: 0, y: 0 };
+
+  // Flush Audio SFX cues cleanly
   while (state.audioEvents.length > 0) {
     const ev = state.audioEvents.shift()!;
-    audio.playSimEvent(ev);
+    if (ev === 'drop') audio.orderMove();
+    else if (ev === 'clash') audio.clash();
+    else if (ev === 'arrow') audio.arrow();
+    else if (ev === 'charge') audio.charge();
+    else if (ev === 'rally') audio.rally();
+    else if (ev === 'stakes') audio.stakes();
+    else if (ev === 'star') audio.starEarned();
+    else if (ev === 'victory') audio.victory();
+    else if (ev === 'defeat') audio.defeat();
   }
 
-  // Update camera smoothing (follows Hannibal if in commander preset)
-  const cmd = getCommanderSquad(state);
-  camera.update(rawDt, state.battle, cmd ? { x: cmd.x, y: cmd.y } : undefined);
+  // Keep era-specific Clash soundtrack synced to prep -> battle -> 2× Gold Fever!
+  const combatRatio = Math.min(1, state.fighters.length / 8);
+  audio.updateBattleState(
+    {
+      paused: state.paused,
+      started: state.started,
+      doubleGold: state.doubleGold,
+      outcome: state.outcome,
+      battle: { id: state.arena.id, weather: state.arena.weather },
+      squads: state.fighters.map((f) => ({
+        side: f.side,
+        x: f.x,
+        y: f.y,
+        aliveCount: 1,
+        exited: false,
+        engaged: f.animState !== 'march' || combatRatio > 0.45,
+        def: { archetype: f.weapon === 'bow' ? 'archer' : 'heavy_inf' },
+      })),
+      projectiles: state.projectiles.map((p) => ({ x: p.x, y: p.y })),
+    },
+    {
+      viewW: state.arena.width,
+      worldToScreen: (wx, wy) => ({ x: wx, y: wy }),
+    },
+  );
 
-  // Render isometric battlefield + minimap + HUD
-  renderBattlefield(ctx, state, camera, assets, {
-    selectedIds,
-    hoveredSquadId,
-    showLabels,
-    boxSelect,
-    lineDrag,
-    visualTime,
-  });
-  renderMinimap(miniCtx, state, camera, selectedIds);
-  hud.update(state, selectedIds, assets);
+  // Build Ghost Drop Preview when dragging or holding a card
+  let preview: SceneDeployPreview | null = null;
+  if (selectedHandIndex !== null && !state.outcome) {
+    const cid = state.playerHand[selectedHandIndex];
+    const card = getCardDef(state.arena, 'player', cid);
+    const px = pointerOverCanvas || draggingFromCard ? pointerArenaPt.x : state.arena.width * 0.5;
+    const py = pointerOverCanvas || draggingFromCard ? pointerArenaPt.y : state.arena.riverY + 95;
+    preview = {
+      card,
+      x: px,
+      y: py,
+      valid: isPointInPlayerDeploy(state, card, px, py),
+    };
+  }
+
+  const alpha = state.paused || state.outcome || !state.started ? 1 : Math.min(1, Math.max(0, accum / ROYALE_DT));
+  scene3d.render(state, visualTime, preview, shakeOffset, alpha);
+  renderHudOverlay(hudCtx, scene3d, state, stageW, stageH, visualTime, preview, alpha);
+
+  // Update lightweight HUD readouts
+  el('p-crowns').textContent = String(state.playerCrowns);
+  el('e-crowns').textContent = String(state.enemyCrowns);
+  const crestBtn = el('btn-arena-pill');
+  crestBtn.classList.toggle('fever', state.doubleGold && !state.overtime);
+  crestBtn.classList.toggle('overtime', state.overtime);
+  const clockEl = el('r-clock');
+  clockEl.textContent = state.overtime ? `SD ${formatTimer(state.timeLeft)}` : formatTimer(state.timeLeft);
+  clockEl.classList.toggle('fever', state.doubleGold && !state.overtime);
+  clockEl.classList.toggle('overtime', state.overtime);
+  const feverPill = el('r-fever-pill');
+  el('r-fever-txt').textContent = state.overtime ? 'SD' : '2×';
+  feverPill.classList.toggle('hidden', !state.doubleGold);
+
+  const goldTrack = el('r-gold-fill').parentElement;
+  if (goldTrack) {
+    goldTrack.classList.toggle('fever', state.doubleGold);
+    goldTrack.classList.toggle('full', state.playerGold >= state.maxGold - 0.05);
+  }
+
+  // Update Cute Floating Historical Commander Power Button
+  const pwrDef = state.arena.commanderPower;
+  const pwrBtn = el('btn-power');
+  el('rp-lbl').textContent = pwrDef.shortName;
+  const isActive = state.powerActiveTimer > 0;
+  const isReady = !isActive && state.powerCooldown <= 0.05;
+  pwrBtn.classList.toggle('ready', isReady);
+  pwrBtn.classList.toggle('active', isActive);
+  pwrBtn.classList.toggle('charging', !isReady && !isActive);
+  pwrBtn.title = `${pwrDef.name}: ${pwrDef.desc}`;
+  el('rp-cd').textContent = isActive
+    ? `${Math.ceil(state.powerActiveTimer)}s`
+    : isReady
+      ? 'READY!'
+      : `${Math.ceil(state.powerCooldown)}s`;
+  const chargePct = isReady || isActive ? 100 : Math.round((1 - state.powerCooldown / Math.max(1, state.powerMaxCooldown)) * 100);
+  el('rp-ring').style.background = isActive
+    ? `conic-gradient(#82ffae 0% 100%)`
+    : `conic-gradient(#ffe066 0% ${chargePct}%, rgba(255,255,255,0.14) ${chargePct}% 100%)`;
+
+  el('r-gold-num').textContent = String(Math.floor(state.playerGold + 0.001));
+  el('r-gold-fill').style.width = `${Math.min(100, (state.playerGold / state.maxGold) * 100)}%`;
+  renderHandUI(false);
+
+  if (state.outcome && !resultShown) {
+    openResultModal();
+  }
 
   requestAnimationFrame(frame);
 }

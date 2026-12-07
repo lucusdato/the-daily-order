@@ -26,8 +26,8 @@ export function computeFormationSlots(
   if (count <= 0) return [];
   if (count === 1) return [{ x: cx, y: cy }];
 
-  const spacingMult = formation === 'loose' ? 1.48 : formation === 'deep' ? 0.86 : 1.02;
-  const rankMult = formation === 'loose' ? 1.38 : formation === 'deep' ? 0.84 : 0.96;
+  const spacingMult = formation === 'loose' ? 1.38 : formation === 'deep' ? 0.94 : 1.08;
+  const rankMult = formation === 'loose' ? 1.32 : formation === 'deep' ? 0.92 : 1.04;
   const colSpace = stats.spacing * spacingMult;
   const rowSpace = stats.spacing * rankMult;
 

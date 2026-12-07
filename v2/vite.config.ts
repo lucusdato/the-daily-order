@@ -8,7 +8,8 @@ export default defineConfig({
     assetsInlineLimit: 4096,
   },
   server: {
-    host: '127.0.0.1',
+    host: true,
     port: 5173,
+    allowedHosts: true,
   },
 });
